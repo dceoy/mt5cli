@@ -1429,7 +1429,6 @@ class TestPublishDashboardConsistency:
         out = tmp_path / "out"
         (out / "notes").mkdir(parents=True)
         (out / "equity.20000101T000000Z-ffffffff.parquet").mkdir()
-        (out / "trades.parquet").write_bytes(b"legacy")
         first = publish_dashboard(path, out)
         second = publish_dashboard(path, out)
         assert _manifest_files(first) <= {p.name for p in out.iterdir()}
@@ -1437,8 +1436,35 @@ class TestPublishDashboardConsistency:
         names = {p.name for p in out.iterdir()}
         assert not _manifest_files(first) & names
         assert _manifest_files(second) | _manifest_files(third) <= names
-        assert {"notes", "trades.parquet", "manifest.json"} <= names
+        assert {"notes", "manifest.json"} <= names
         assert (out / "equity.20000101T000000Z-ffffffff.parquet").is_dir()
+
+    def test_legacy_fixed_name_files_retire_after_one_generation(
+        self, tmp_path: Path
+    ) -> None:
+        """Fixed-name files of an older publication are kept once, then removed."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        legacy = ["trades.parquet", "daily_pnl.parquet"]
+        for name in legacy:
+            (out / name).write_bytes(b"legacy")
+        (out / "manifest.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "datasets": [
+                    {"name": name.split(".")[0], "file": name} for name in legacy
+                ],
+            }),
+            encoding="utf-8",
+        )
+        (out / "equity.parquet").write_bytes(b"unreferenced legacy")
+        publish_dashboard(path, out)
+        names = {p.name for p in out.iterdir()}
+        assert set(legacy) <= names
+        assert "equity.parquet" not in names
+        publish_dashboard(path, out)
+        assert not set(legacy) & {p.name for p in out.iterdir()}
 
     @pytest.mark.parametrize(
         "previous",

@@ -428,15 +428,17 @@ def _manifest_files(path: Path) -> set[str] | None:
 
 
 def _prune_generations(out_dir: Path, keep: set[str], source: Path) -> None:
-    """Remove generation files that neither the new nor the previous manifest uses.
+    """Remove dataset files that neither the new nor the previous manifest uses.
 
-    Files that do not look like generation dataset files, and the source
-    database, are never removed. Removal failures are logged, not raised.
+    Generation files and the fixed ``<dataset>.parquet`` names of earlier
+    releases are pruned, so no stale fixed-name dataset outlives the previous
+    generation. Other files, and the source database, are never removed.
+    Removal failures are logged, not raised.
     """
     for path in out_dir.iterdir():
         if (
             path.name in keep
-            or not _GENERATION_FILE_RE.match(path.name)
+            or not _is_dataset_file_name(path.name)
             or not path.is_file()
             or _is_same_file(path, source)
         ):
@@ -500,9 +502,10 @@ def publish_dashboard(
     (``<dataset>.<generation>.parquet``) and then atomically replaces the
     manifest, so readers that follow the manifest's ``file`` entries always see
     one complete publication. A failed publication leaves the previous manifest
-    and its files untouched. After the switch, generation files referenced by
-    neither the new nor the previous manifest are removed, so readers holding
-    the previous manifest can still finish.
+    and its files untouched. After the switch, dataset files (generation files
+    and the fixed ``<dataset>.parquet`` names of earlier releases) referenced
+    by neither the new nor the previous manifest are removed, so readers
+    holding the previous manifest can still finish.
 
     Args:
         source: Path to the SQLite history database.

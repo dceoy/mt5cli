@@ -40,11 +40,14 @@ manifest (`manifest.json` by default). The manifest holds `schema_version`,
 `generated_at`, `mt5cli_version`, and per dataset `name`, `file`, `rows`,
 `columns`; readers must open the dataset `file` listed in the manifest rather
 than a fixed file name. A failed publication leaves the previous manifest and
-its files untouched. After a successful switch, generation files referenced by
+its files untouched. After a successful switch, dataset files referenced by
 neither the new nor the previous manifest are removed, so readers holding the
-previous manifest can still finish; other files in the directory (including
-fixed-name files written by earlier mt5cli versions) are left alone. Use one
-manifest per output directory.
+previous manifest can still finish. This includes the fixed-name files
+(`trades.parquet` and so on) written by mt5cli 1.8.0 and earlier: they are kept
+while the previous manifest lists them and removed on the next publication, so
+a reader that still opens a fixed name fails instead of reading stale data.
+Other files in the directory are left alone. Use one manifest per output
+directory.
 
 Datasets whose source tables are missing are skipped and omitted from the
 manifest. `manifest_name` must be a plain file name (no `/`, `\\`, drive prefix or `..`) that is not the name of a dataset file; otherwise `ValueError` is raised before anything is written (the CLI reports it as a usage error). Publication also raises `ValueError` before writing when the manifest or a dataset file would resolve to the source database (including through relative paths, symlinks or hard links).
