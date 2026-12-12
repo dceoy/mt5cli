@@ -104,6 +104,13 @@ _GENERATION_FILE_RE = re.compile(
 _LEGACY_FILE_NAMES = frozenset(f"{dataset}.parquet" for dataset in _DATASET_NAMES)
 # Lock file serializing publications into one output directory.
 _PUBLISH_LOCK_NAME = ".mt5cli-publish-dashboard.lock"
+# Fixed-name files whose removal failed are recorded here and retried on the
+# next publication, so one failed deletion cannot strand stale data forever.
+_PENDING_RETIREMENTS_NAME = ".mt5cli-pending-retirements.json"
+# Device, inode, size and modification time identifying one exact file.
+_FileIdentity = tuple[int, int, int, int]
+# Internal files that a manifest name or dataset output may never replace.
+_INTERNAL_FILE_NAMES = frozenset({_PUBLISH_LOCK_NAME, _PENDING_RETIREMENTS_NAME})
 _LOCK_RETRY_SECONDS = 0.05
 _ACCOUNT_SNAPSHOTS_SQL = (
     'SELECT r."observed_at" AS "time", s.*'
@@ -505,6 +512,92 @@ def _prune_generations(
             logger.warning("Could not remove stale dashboard file %s: %s", path, exc)
 
 
+def _file_identity(path: Path) -> _FileIdentity | None:
+    """Return the identity of ``path``, or None when it cannot be stat-ed."""
+    with suppress(OSError):
+        stat = path.stat()
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    return None
+
+
+def _parse_pending_entry(entry: object) -> tuple[str, _FileIdentity]:
+    """Parse one recorded pending retirement.
+
+    Returns:
+        The fixed-name file and the identity recorded for it.
+
+    Raises:
+        ValueError: If the entry names a file that is not a fixed dataset name.
+    """
+    record = cast("dict[str, object]", entry)
+    name = record["name"]
+    if name not in _LEGACY_FILE_NAMES:
+        msg = f"Unexpected pending retirement file {name!r}"
+        raise ValueError(msg)
+    return (
+        cast("str", name),
+        (
+            int(cast("Any", record["device"])),
+            int(cast("Any", record["inode"])),
+            int(cast("Any", record["size"])),
+            int(cast("Any", record["mtime_ns"])),
+        ),
+    )
+
+
+def _load_pending_retirements(out_dir: Path) -> dict[str, _FileIdentity]:
+    """Return retirements recorded by an earlier publication.
+
+    Returns:
+        Fixed-name files awaiting removal keyed by name, empty when none are
+        recorded or the record cannot be read.
+    """
+    path = out_dir / _PENDING_RETIREMENTS_NAME
+    if not path.exists():
+        return {}
+    try:
+        entries = cast(
+            "list[object]", json.loads(path.read_text(encoding="utf-8"))["files"]
+        )
+        return dict(_parse_pending_entry(entry) for entry in entries)
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.warning("Ignoring unreadable pending dashboard retirements %s", path)
+        return {}
+
+
+def _write_pending_retirements(
+    out_dir: Path, pending: dict[str, _FileIdentity]
+) -> None:
+    """Persist retirements still awaiting removal, or clear the record."""
+    path = out_dir / _PENDING_RETIREMENTS_NAME
+    if not pending:
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
+        return
+    payload = {
+        "files": [
+            {
+                "name": name,
+                "device": device,
+                "inode": inode,
+                "size": size,
+                "mtime_ns": mtime_ns,
+            }
+            for name, (device, inode, size, mtime_ns) in sorted(pending.items())
+        ]
+    }
+    staged = path.with_name(f"{path.name}.tmp")
+    try:
+        staged.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        staged.replace(path)
+    except OSError as exc:
+        logger.warning(
+            "Could not record pending dashboard retirements %s: %s", path, exc
+        )
+        with suppress(OSError):
+            staged.unlink(missing_ok=True)
+
+
 def _write_publication(
     out_dir: Path,
     frames: dict[str, pd.DataFrame],
@@ -540,6 +633,32 @@ def _write_publication(
             raise
 
 
+def _retirement_candidates(
+    out_dir: Path,
+    previous_files: set[str] | None,
+    pending: dict[str, _FileIdentity],
+) -> tuple[set[str], dict[str, _FileIdentity]]:
+    """Return fixed-name files to retire now, with their exact identities.
+
+    Pending retirements qualify only while the file at that name still has
+    the recorded identity, so a replacement export is never removed; files
+    the previous manifest listed qualify with their current identity.
+    """
+    legacy_files: set[str] = (
+        previous_files & _LEGACY_FILE_NAMES if previous_files is not None else set()
+    )
+    retirements = {
+        name: identity
+        for name, identity in pending.items()
+        if _file_identity(out_dir / name) == identity
+    }
+    for name in legacy_files - pending.keys():
+        identity = _file_identity(out_dir / name)
+        if identity is not None:
+            retirements[name] = identity
+    return legacy_files, retirements
+
+
 def publish_dashboard(
     source: str | Path,
     output_dir: str | Path,
@@ -563,7 +682,12 @@ def publish_dashboard(
     the previous manifest can still finish. Fixed ``<dataset>.parquet`` files
     listed by a manifest of an earlier release are removed right after the
     switch, so a reader still opening fixed names fails instead of reading
-    stale data; fixed-name files that no manifest listed are left alone.
+    stale data; fixed-name files that no manifest listed are left alone. A
+    retirement whose removal fails is recorded in
+    ``.mt5cli-pending-retirements.json`` with the file's identity (device,
+    inode, size and modification time) and retried on the next publication,
+    so a reader holding the file open once cannot strand stale data forever;
+    a replacement file at the same name is kept because its identity differs.
     Publications into the same ``output_dir`` are serialized with a lock file
     (``.mt5cli-publish-dashboard.lock``), so an overlapping publication cannot
     remove the files of a newer one.
@@ -584,7 +708,7 @@ def publish_dashboard(
             overwrite the source database, or no dataset can be built.
     """
     manifest_name = _validate_manifest_name(manifest_name)
-    if _is_dataset_file_name(manifest_name) or manifest_name == _PUBLISH_LOCK_NAME:
+    if _is_dataset_file_name(manifest_name) or manifest_name in _INTERNAL_FILE_NAMES:
         msg = f"Manifest name collides with a dashboard file: {manifest_name}"
         raise ValueError(msg)
     source_path = Path(source)
@@ -592,7 +716,7 @@ def publish_dashboard(
     _reject_source_destinations(
         source_path,
         out_dir,
-        [manifest_name, _PUBLISH_LOCK_NAME],
+        [manifest_name, *_INTERNAL_FILE_NAMES],
     )
     conn, _ = open_existing_sqlite_database(source_path)
     with closing(conn):
@@ -623,17 +747,38 @@ def publish_dashboard(
     with _publication_lock(out_dir):
         previous_files = _manifest_files(manifest_path)
         _write_publication(out_dir, frames, files, manifest, manifest_path)
+        legacy_files, retirements = _retirement_candidates(
+            out_dir, previous_files, _load_pending_retirements(out_dir)
+        )
         if previous_files is None:
             logger.warning(
                 "Not pruning old dashboard files: %s was unreadable", manifest_path
             )
+            _prune_generations(
+                out_dir,
+                {
+                    path.name
+                    for path in out_dir.iterdir()
+                    if _GENERATION_FILE_RE.match(path.name)
+                },
+                set(retirements),
+                source_path,
+            )
         else:
-            legacy_files = previous_files & _LEGACY_FILE_NAMES
             _prune_generations(
                 out_dir,
                 set(files.values()) | (previous_files - legacy_files),
-                legacy_files,
+                set(retirements),
                 source_path,
             )
+        _write_pending_retirements(
+            out_dir,
+            {
+                name: identity
+                for name, identity in retirements.items()
+                if _file_identity(out_dir / name) == identity
+                and not _is_same_file(out_dir / name, source_path)
+            },
+        )
     logger.info("Published %d dashboard datasets to %s", len(frames), out_dir)
     return manifest

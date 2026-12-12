@@ -45,8 +45,13 @@ by neither the new nor the previous manifest are removed, so readers holding
 the previous manifest can still finish. Fixed-name files (`trades.parquet` and
 so on) that a manifest from mt5cli 1.8.0 or earlier listed are removed right
 after the switch, so a reader that still opens a fixed name fails instead of
-reading stale data. Fixed-name files that no manifest listed, and other files
-in the directory, are left alone. Publications into the same directory are
+reading stale data. If removing such a file fails (for example because a
+reader still holds it open), the retirement is recorded in
+`.mt5cli-pending-retirements.json` together with the file's identity (device,
+inode, size and modification time) and retried on the next publication, so
+stale data cannot persist indefinitely; a replacement file at the same name
+has a different identity and is kept. Fixed-name files that no manifest
+listed, and other files in the directory, are left alone. Publications into the same directory are
 serialized with a lock file (`.mt5cli-publish-dashboard.lock`), so an
 overlapping publication cannot remove the files of a newer one. Use one
 manifest per output directory.
