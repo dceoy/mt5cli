@@ -55,10 +55,6 @@
 </li>
                                     
 <li>
-    <a href="../marketdata/" class="dropdown-item">Market Data</a>
-</li>
-                                    
-<li>
     <a href="../schemas/" class="dropdown-item">Schemas</a>
 </li>
                                     
@@ -80,18 +76,6 @@
                                     
 <li>
     <a href="../history/" class="dropdown-item">History Collection (SQLite)</a>
-</li>
-                                    
-<li>
-    <a href="../observability/" class="dropdown-item">Observability</a>
-</li>
-                                    
-<li>
-    <a href="../telemetry/" class="dropdown-item">Telemetry</a>
-</li>
-                                    
-<li>
-    <a href="../analytics/" class="dropdown-item">Analytics</a>
 </li>
                                     
 <li>
@@ -216,7 +200,7 @@ in pdmt5 — the name changed, it was not simply moved.</p>
 <p>Downstream packages should import from the package root (<code>from mt5cli import
 ...</code>). The authoritative SDK declaration in <code>mt5cli.sdk</code> enumerates
 every package-root symbol. Helpers promoted for downstream use, including selected configuration and
-parsing utilities, history timeframe resolution, and dashboard publication, are
+parsing utilities and history timeframe resolution, are
 part of that root contract. Other low-level
 schema, export, conversion, and implementation helpers remain available only
 from their owning modules.</p>
@@ -241,10 +225,6 @@ operational capability still has exactly one owning module:</p>
 <td>Account selection within an already-active persistent MT5 session (<code>switch_account</code>)</td>
 </tr>
 <tr>
-<td><code>mt5cli.marketdata</code></td>
-<td>Stateless one-off market-data reads and multi-account rate collection (<code>AccountSpec</code>, <code>collect_latest_rates_for_accounts</code>, etc.)</td>
-</tr>
-<tr>
 <td><code>mt5cli.history</code></td>
 <td>Legacy history collection, incremental updates, and SQLite storage (<code>collect_history</code>, <code>update_history</code>, <code>write_*_dataset</code>)</td>
 </tr>
@@ -253,20 +233,12 @@ operational capability still has exactly one owning module:</p>
 <td>Canonical rate persistence/loading and stable update wrappers (<code>load_rate_series_from_sqlite</code>, <code>update_history</code>, <code>ThrottledHistoryUpdater</code>)</td>
 </tr>
 <tr>
-<td><code>mt5cli.observability</code></td>
-<td>Observability snapshot orchestration and SQLite snapshot tables (<code>update_observability</code>, <code>update_observability_with_config</code>)</td>
-</tr>
-<tr>
-<td><code>mt5cli.analytics</code></td>
-<td>Canonical <code>analytics_*</code> views and static-dashboard Parquet publication (<code>publish_dashboard</code>)</td>
-</tr>
-<tr>
 <td><code>mt5cli.trading</code></td>
 <td>Order preparation, broker-facing calculations, and normalized execution receipts</td>
 </tr>
 <tr>
 <td><code>mt5cli.contract</code></td>
-<td>The internal <code>HistoryClient</code> / <code>ObservabilityClient</code> protocols</td>
+<td>The internal <code>HistoryClient</code> protocol</td>
 </tr>
 <tr>
 <td><code>mt5cli.sdk</code></td>
@@ -282,8 +254,8 @@ operational capability still has exactly one owning module:</p>
 </tr>
 </tbody>
 </table>
-<p>No module combines connection lifecycle, history collection, observability,
-telemetry, SQLite orchestration, and CLI-adjacent concerns.</p>
+<p>No module combines connection lifecycle, history collection, SQLite
+orchestration, and CLI-adjacent concerns.</p>
 <h2 id="stable-downstream-sdk-api">Stable downstream SDK API<a class="headerlink" href="#stable-downstream-sdk-api" title="Permanent link">&para;</a></h2>
 <p>These names are exported from <code>mt5cli</code> and enumerated in
 <code>mt5cli.STABLE_SDK_EXPORTS</code> (defined by <code>mt5cli.sdk</code>).</p>
@@ -320,14 +292,6 @@ telemetry, SQLite orchestration, and CLI-adjacent concerns.</p>
 <td><code>Mt5Config</code></td>
 <td>Canonical pdmt5 connection configuration type returned by <code>build_config</code> and accepted by managed-session wrappers</td>
 </tr>
-<tr>
-<td><code>AccountSpec</code></td>
-<td>Generic account group: symbols plus optional credentials</td>
-</tr>
-<tr>
-<td><code>resolve_account_spec</code>, <code>resolve_account_specs</code></td>
-<td>Merge overrides and expand <code>${ENV_VAR}</code> placeholders; opt-in <code>allow_whole_dollar_env</code> for bare <code>$NAME</code></td>
-</tr>
 </tbody>
 </table>
 <h3 id="closed-bar-rate-helpers">Closed-bar rate helpers<a class="headerlink" href="#closed-bar-rate-helpers" title="Permanent link">&para;</a></h3>
@@ -347,24 +311,8 @@ timestamp normalization in downstream apps.</p>
 <td>Remove the last row from chronologically ordered rate data</td>
 </tr>
 <tr>
-<td><code>fetch_latest_closed_rates</code></td>
-<td>Single connected client: fetch <code>count + 1</code>, drop forming bar</td>
-</tr>
-<tr>
 <td><code>fetch_latest_closed_rates_indexed</code></td>
-<td>Same as above but returns a UTC <code>DatetimeIndex</code> named <code>"time"</code> (no time column)</td>
-</tr>
-<tr>
-<td><code>collect_latest_closed_rates_for_accounts</code></td>
-<td>Multi-account closed bars with optional retry wrapper</td>
-</tr>
-<tr>
-<td><code>collect_latest_closed_rates_by_granularity</code></td>
-<td>Same data keyed by <code>(symbol, granularity_name)</code></td>
-</tr>
-<tr>
-<td><code>collect_latest_rates_for_accounts_with_retries</code></td>
-<td>Bounded exponential backoff for transient MT5 errors</td>
+<td>Connected client: fetch <code>count + 1</code>, drop the forming bar, return a UTC <code>DatetimeIndex</code> named <code>"time"</code> (no time column)</td>
 </tr>
 </tbody>
 </table>
@@ -573,6 +521,36 @@ has no fills, identifiers, or response and never selects a symbol or sends.
 Broker sentinel identifiers (<code>0</code> or negative order/deal/position values) are
 normalized to <code>None</code>.</p>
 <h2 id="breaking-migration">Breaking migration<a class="headerlink" href="#breaking-migration" title="Permanent link">&para;</a></h2>
+<h3 id="200-removed-unused-feature-groups">2.0.0: removed unused feature groups<a class="headerlink" href="#200-removed-unused-feature-groups" title="Permanent link">&para;</a></h3>
+<p>mt5cli 2.0.0 removes four feature groups that no known downstream package
+uses. There is no compatibility shim.</p>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Replacement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mt5cli.marketdata</code> and <code>mt5cli.retry</code>: <code>AccountSpec</code>, <code>resolve_account_spec(s)</code>, <code>collect_latest_rates_for_accounts(_with_retries)</code>, <code>collect_latest_closed_rates_for_accounts</code>, <code>collect_latest_closed_rates_by_granularity</code>, <code>fetch_latest_closed_rates</code>, and the module-level one-shot readers</td>
+<td>Open one <code>mt5_session()</code> per account (or call <code>switch_account</code>) and use <code>MT5Client</code> methods or <code>fetch_latest_closed_rates_indexed</code></td>
+</tr>
+<tr>
+<td><code>mt5cli.observability</code>, the <code>snapshot</code> CLI command, and <code>ObservabilityClient</code></td>
+<td>Read <code>MT5Client.account_info()</code>, <code>positions()</code>, <code>orders()</code>, and <code>terminal_info()</code> and persist them in the application</td>
+</tr>
+<tr>
+<td><code>mt5cli.telemetry</code> and the <code>otel</code> extra</td>
+<td>Instrument history updates in the application</td>
+</tr>
+<tr>
+<td><code>mt5cli.analytics</code>, <code>publish_dashboard</code>, and the <code>publish-dashboard</code> CLI command</td>
+<td>Query the <code>history_deals</code> table or the <code>positions_reconstructed</code> view directly</td>
+</tr>
+</tbody>
+</table>
+<h3 id="earlier-removals">Earlier removals<a class="headerlink" href="#earlier-removals" title="Permanent link">&para;</a></h3>
 <p><code>create_trading_client()</code> and <code>mt5_trading_session()</code> are removed from the
 package-root API. Replace either with <code>with mt5_session(config) as client:</code> and
 retrieve deal history through <code>client.history_deals()</code> or
@@ -583,95 +561,6 @@ exports. It does not provide a second connection lifecycle or alternate public
 client type; <code>from mt5cli import MT5Client, mt5_session</code> remains the supported
 way to obtain a connected client. Downstream code should import stable names
 from the package root and capability-specific helpers from their owning modules.</p>
-<h3 id="observability-snapshots-sqlite">Observability snapshots (SQLite)<a class="headerlink" href="#observability-snapshots-sqlite" title="Permanent link">&para;</a></h3>
-<p>These helpers append timestamped account/position/order/terminal snapshot
-rows to a SQLite database. The snapshot tables are created on demand with
-idempotent DDL (<code>CREATE TABLE IF NOT EXISTS</code>).</p>
-<table>
-<thead>
-<tr>
-<th>Symbol</th>
-<th>Role</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>update_observability</code></td>
-<td>Append one timestamped snapshot row per data type from a connected client implementation</td>
-</tr>
-<tr>
-<td><code>update_observability_with_config</code></td>
-<td>Standalone wrapper: opens/closes MT5 connection automatically around <code>update_observability</code></td>
-</tr>
-<tr>
-<td><code>capture_observability_snapshot</code></td>
-<td>MT5-bound half of <code>update_observability</code>: reads account/position/order/terminal state, returns an <code>ObservabilitySnapshot</code>, writes nothing</td>
-</tr>
-<tr>
-<td><code>persist_observability_snapshot</code></td>
-<td>MT5-free half of <code>update_observability</code>: writes an <code>ObservabilitySnapshot</code> to SQLite; owns its own connection</td>
-</tr>
-<tr>
-<td><code>ObservabilitySnapshot</code></td>
-<td>Frozen, MT5-independent bundle returned by <code>capture_observability_snapshot</code> and consumed by <code>persist_observability_snapshot</code></td>
-</tr>
-</tbody>
-</table>
-<p><code>update_observability</code> and <code>persist_observability_snapshot</code> write to the
-SQLite path given by <code>output=</code>. The optional <code>symbols</code> parameter filters
-<code>positions_get</code> / <code>orders_get</code> by symbol.</p>
-<p><code>update_observability(client=...)</code> is exactly
-<code>capture_observability_snapshot(client=...)</code> followed by
-<code>persist_observability_snapshot(...)</code>. As with history, a downstream
-application that must keep SQLite writes off an MT5-bound thread calls
-<code>capture_observability_snapshot</code> on the thread holding the connected client
-and hands the returned <code>ObservabilitySnapshot</code> to a separate persistence
-worker; <code>persist_observability_snapshot</code> never accesses MT5 or any
-connection-scoped MT5 state.</p>
-<p>Pass the <code>MT5Client</code> yielded by <code>mt5_session()</code> directly to both
-<code>update_history(client=...)</code> and <code>update_observability(client=...)</code>. These
-workflows call the facade's canonical data methods (<code>account_info</code>, <code>positions</code>,
-<code>orders</code>, <code>terminal_info</code>, <code>copy_rates_range</code>, <code>copy_ticks_range</code>,
-<code>history_orders</code>, and <code>history_deals</code>); callers never need a pdmt5 client.</p>
-<p><strong>Snapshot tables</strong> (created by <code>create_snapshot_tables</code> in <code>mt5cli.observability</code>):</p>
-<table>
-<thead>
-<tr>
-<th>Table</th>
-<th>Content</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>account_snapshots</code></td>
-<td>Balance, equity, margin, free-margin, P&amp;L</td>
-</tr>
-<tr>
-<td><code>position_snapshots</code></td>
-<td>Open positions: symbol, volume, profit, …</td>
-</tr>
-<tr>
-<td><code>order_snapshots</code></td>
-<td>Active orders: symbol, type, price, …</td>
-</tr>
-<tr>
-<td><code>terminal_snapshots</code></td>
-<td>Terminal connectivity and build info</td>
-</tr>
-<tr>
-<td><code>snapshot_runs</code></td>
-<td>Per-run status (<code>ok</code> / <code>error</code>) timestamp</td>
-</tr>
-</tbody>
-</table>
-<p><code>publish_dashboard(source, output_dir)</code> is a stable package-root helper that
-publishes Parquet analytics datasets and <code>manifest.json</code> from an offline
-SQLite history database without connecting to MT5 or modifying the source; see
-<a href="../analytics/">Analytics</a>.</p>
-<p>Lower-level snapshot helpers (<code>create_snapshot_tables</code>, <code>start_snapshot_run</code>,
-<code>insert_account_snapshot</code>, <code>insert_position_snapshots</code>, <code>insert_order_snapshots</code>,
-<code>insert_terminal_snapshot</code>, <code>record_snapshot_run</code>) are available directly from
-<code>mt5cli.observability</code> and are not part of the package-root stable surface.</p>
 <h3 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -702,19 +591,16 @@ initialization-error contract: an <code>Mt5RuntimeError</code> raised during
 <code>initialize_and_login_mt5()</code> is normalized to <code>Mt5ConnectionError</code> before the
 session is yielded, and the terminal is shut down exactly once on both normal
 and exceptional exit.</p>
-<h3 id="history-and-observability-client-contracts">History and observability client contracts<a class="headerlink" href="#history-and-observability-client-contracts" title="Permanent link">&para;</a></h3>
-<p><code>update_history()</code> and <code>update_observability()</code> type their <code>client</code> parameter
-against internal structural protocols defined in <code>mt5cli.contract</code> —
-<code>HistoryClient</code> (<code>copy_rates_range</code>, <code>copy_ticks_range</code>, <code>history_orders</code>,
-<code>history_deals</code>, <code>symbol_info_as_dict</code>) and <code>ObservabilityClient</code>
-(<code>account_info</code>, <code>terminal_info</code>, <code>positions</code>, <code>orders</code>) — instead of <code>object</code>
-or <code>pdmt5.Mt5DataClient</code>. <code>MT5Client</code> satisfies both protocols, so the
-<code>MT5Client</code> yielded by <code>mt5_session()</code> can be passed directly to
-<code>update_history(client=...)</code> and <code>update_observability(client=...)</code> without
-any adaptation. Raw pdmt5 method-name fallback logic (for example probing for
-<code>copy_rates_range_as_df</code> when <code>copy_rates_range</code> is absent) has been removed;
-callers must supply a client that implements the canonical mt5cli method
-names.</p>
+<h3 id="history-client-contract">History client contract<a class="headerlink" href="#history-client-contract" title="Permanent link">&para;</a></h3>
+<p><code>update_history()</code> types its <code>client</code> parameter against an internal structural
+protocol defined in <code>mt5cli.contract</code> — <code>HistoryClient</code> (<code>copy_rates_range</code>,
+<code>copy_ticks_range</code>, <code>history_orders</code>, <code>history_deals</code>, <code>symbol_info_as_dict</code>) —
+instead of <code>object</code> or <code>pdmt5.Mt5DataClient</code>. <code>MT5Client</code> satisfies this
+protocol, so the <code>MT5Client</code> yielded by <code>mt5_session()</code> can be passed directly
+to <code>update_history(client=...)</code> without any adaptation. Raw pdmt5 method-name
+fallback logic (for example probing for <code>copy_rates_range_as_df</code> when
+<code>copy_rates_range</code> is absent) has been removed; callers must supply a client
+that implements the canonical mt5cli method names.</p>
 <h2 id="module-scoped-helpers">Module-scoped helpers<a class="headerlink" href="#module-scoped-helpers" title="Permanent link">&para;</a></h2>
 <p>Lower-level helpers are available from their owning modules and are not part
 of the package-root stable surface. Import them directly when needed:</p>
@@ -726,14 +612,6 @@ of the package-root stable surface. Import them directly when needed:</p>
 </tr>
 </thead>
 <tbody>
-<tr>
-<td><code>mt5cli.analytics</code></td>
-<td><code>create_analytics_views</code></td>
-</tr>
-<tr>
-<td><code>mt5cli.marketdata</code></td>
-<td><code>copy_rates_from</code>, <code>copy_ticks_from</code>, <code>account_info</code>, <code>symbols</code>, <code>mt5_summary</code>, <code>latest_rates</code></td>
-</tr>
 <tr>
 <td><code>mt5cli.schemas</code></td>
 <td><code>DataKind</code>, <code>normalize_dataframe</code>, <code>validate_schema</code>, <code>DEDUP_KEYS</code></td>
@@ -748,7 +626,7 @@ of the package-root stable surface. Import them directly when needed:</p>
 </tr>
 <tr>
 <td><code>mt5cli.exceptions</code></td>
-<td><code>normalize_mt5_exception</code>, <code>call_with_normalized_errors</code>, <code>is_recoverable_mt5_error</code></td>
+<td><code>normalize_mt5_exception</code>, <code>call_with_normalized_errors</code></td>
 </tr>
 </tbody>
 </table>
@@ -765,10 +643,6 @@ of the package-root stable surface. Import them directly when needed:</p>
 <li>Delegate to the same Python APIs described here; they are not duplicated
   business logic.</li>
 </ul>
-<p><code>snapshot</code> appends one timestamped row per enabled data type
-(<code>--with-account</code>, <code>--with-positions</code>, <code>--with-orders</code>, <code>--with-terminal</code>) and
-never places orders or modifies trading state. It requires <code>-o/--output</code> to
-point at a <code>.db</code> / SQLite file.</p>
 <p><code>order-send</code> is the expert raw-request path; it requires <code>--yes</code> and a fully
 constructed request payload. <code>close-positions</code> is the safer high-level helper
 that closes open positions by <code>--symbol</code> or <code>--ticket</code> using
@@ -805,10 +679,6 @@ notice:</p>
 <td><code>write_*_dataset</code>, <code>deduplicate_history_tables</code>, <code>parse_sqlite_timestamp</code></td>
 </tr>
 <tr>
-<td><code>mt5cli.retry</code></td>
-<td><code>retry_with_backoff</code></td>
-</tr>
-<tr>
 <td><code>mt5cli.cli</code></td>
 <td>Typer command handlers and Click parameter types</td>
 </tr>
@@ -843,7 +713,7 @@ their own adapter layer.</p>
 importable from <code>mt5cli</code>, that all package-root exports are covered by the
 stable set, and that the package-root API exposes only the canonical public
 surface. Module-specific unit tests cover closed-bar, SQLite loading,
-account-resolution, and trading-session behaviors.</p></div>
+and trading-session behaviors.</p></div>
             </div>
         </div>
 

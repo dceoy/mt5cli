@@ -9,10 +9,6 @@
          <lastmod>2026-12-12</lastmod>
     </url>
     <url>
-         <loc>https://github.com/dceoy/mt5cli/api/analytics/</loc>
-         <lastmod>2026-12-12</lastmod>
-    </url>
-    <url>
          <loc>https://github.com/dceoy/mt5cli/api/cli/</loc>
          <lastmod>2026-12-12</lastmod>
     </url>
@@ -33,23 +29,11 @@
          <lastmod>2026-12-12</lastmod>
     </url>
     <url>
-         <loc>https://github.com/dceoy/mt5cli/api/marketdata/</loc>
-         <lastmod>2026-12-12</lastmod>
-    </url>
-    <url>
-         <loc>https://github.com/dceoy/mt5cli/api/observability/</loc>
-         <lastmod>2026-12-12</lastmod>
-    </url>
-    <url>
          <loc>https://github.com/dceoy/mt5cli/api/public-contract/</loc>
          <lastmod>2026-12-12</lastmod>
     </url>
     <url>
          <loc>https://github.com/dceoy/mt5cli/api/schemas/</loc>
-         <lastmod>2026-12-12</lastmod>
-    </url>
-    <url>
-         <loc>https://github.com/dceoy/mt5cli/api/telemetry/</loc>
          <lastmod>2026-12-12</lastmod>
     </url>
     <url>
