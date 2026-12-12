@@ -25,7 +25,7 @@ in pdmt5 — the name changed, it was not simply moved.
 Downstream packages should import from the package root (`from mt5cli import
 ...`). The authoritative SDK declaration in `mt5cli.sdk` enumerates
 every package-root symbol. Helpers promoted for downstream use, including selected configuration and
-parsing utilities, history timeframe resolution, and dashboard publication, are
+parsing utilities and history timeframe resolution, are
 part of that root contract. Other low-level
 schema, export, conversion, and implementation helpers remain available only
 from their owning modules.
@@ -36,23 +36,20 @@ from their owning modules.
 exports. Downstream code should import stable names from `mt5cli`; each
 operational capability still has exactly one owning module:
 
-| Module                 | Owns                                                                                                                                        |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mt5cli.client`        | Connection lifecycle (`build_config`, `mt5_session`, `MT5Client`); the sole session factory                                                 |
-| `mt5cli.lifecycle`     | Account selection within an already-active persistent MT5 session (`switch_account`)                                                        |
-| `mt5cli.marketdata`    | Stateless one-off market-data reads and multi-account rate collection (`AccountSpec`, `collect_latest_rates_for_accounts`, etc.)            |
-| `mt5cli.history`       | Legacy history collection, incremental updates, and SQLite storage (`collect_history`, `update_history`, `write_*_dataset`)                 |
-| `mt5cli.rates`         | Canonical rate persistence/loading and stable update wrappers (`load_rate_series_from_sqlite`, `update_history`, `ThrottledHistoryUpdater`) |
-| `mt5cli.observability` | Observability snapshot orchestration and SQLite snapshot tables (`update_observability`, `update_observability_with_config`)                |
-| `mt5cli.analytics`     | Canonical `analytics_*` views and static-dashboard Parquet publication (`publish_dashboard`)                                                |
-| `mt5cli.trading`       | Order preparation, broker-facing calculations, and normalized execution receipts                                                            |
-| `mt5cli.contract`      | The internal `HistoryClient` / `ObservabilityClient` protocols                                                                              |
-| `mt5cli.sdk`           | Authoritative stable package-root export declaration; no separate connection lifecycle                                                      |
-| `mt5cli.cli`           | Typer/Click adapters; no MT5 operational logic of its own                                                                                   |
-| `mt5cli.utils`         | Generic conversion, parsing, and file/SQLite export helpers, independent of the MT5 connection lifecycle                                    |
+| Module             | Owns                                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mt5cli.client`    | Connection lifecycle (`build_config`, `mt5_session`, `MT5Client`); the sole session factory                                                 |
+| `mt5cli.lifecycle` | Account selection within an already-active persistent MT5 session (`switch_account`)                                                        |
+| `mt5cli.history`   | Legacy history collection, incremental updates, and SQLite storage (`collect_history`, `update_history`, `write_*_dataset`)                 |
+| `mt5cli.rates`     | Canonical rate persistence/loading and stable update wrappers (`load_rate_series_from_sqlite`, `update_history`, `ThrottledHistoryUpdater`) |
+| `mt5cli.trading`   | Order preparation, broker-facing calculations, and normalized execution receipts                                                            |
+| `mt5cli.contract`  | The internal `HistoryClient` protocol                                                                                                       |
+| `mt5cli.sdk`       | Authoritative stable package-root export declaration; no separate connection lifecycle                                                      |
+| `mt5cli.cli`       | Typer/Click adapters; no MT5 operational logic of its own                                                                                   |
+| `mt5cli.utils`     | Generic conversion, parsing, and file/SQLite export helpers, independent of the MT5 connection lifecycle                                    |
 
-No module combines connection lifecycle, history collection, observability,
-telemetry, SQLite orchestration, and CLI-adjacent concerns.
+No module combines connection lifecycle, history collection, SQLite
+orchestration, and CLI-adjacent concerns.
 
 ## Stable downstream SDK API
 
@@ -61,16 +58,14 @@ These names are exported from `mt5cli` and enumerated in
 
 ### Session lifecycle and configuration
 
-| Symbol                                          | Role                                                                                                                                                                                                                                                                                                 |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MT5Client`                                     | The single connected client for data, history, calculations, order checking, and order sending                                                                                                                                                                                                       |
-| `build_config`                                  | Build the underlying MT5 connection config from connection fields; `login` accepts `int \| str \| None` — numeric strings are coerced to `int`, blank strings are treated as unset, and `${ENV_VAR}` / `$ENV_NAME` placeholders in string parameters are expanded when `allow_whole_dollar_env=True` |
-| `substitute_mapping_values`                     | Generic selected-key environment substitution for downstream configuration adapters                                                                                                                                                                                                                  |
-| `mt5_session`                                   | Canonical context manager: initialize/login once, yield `MT5Client`, shut down once; a supplied `client=` remains caller-owned.                                                                                                                                                                      |
-| `switch_account`                                | Change the account selected by an already-active persistent `MT5Client` with MT5 `login()` only; verifies the requested login/server and does not reinitialize or shut down the terminal                                                                                                             |
-| `Mt5Config`                                     | Canonical pdmt5 connection configuration type returned by `build_config` and accepted by managed-session wrappers                                                                                                                                                                                    |
-| `AccountSpec`                                   | Generic account group: symbols plus optional credentials                                                                                                                                                                                                                                             |
-| `resolve_account_spec`, `resolve_account_specs` | Merge overrides and expand `${ENV_VAR}` placeholders; opt-in `allow_whole_dollar_env` for bare `$NAME`                                                                                                                                                                                               |
+| Symbol                      | Role                                                                                                                                                                                                                                                                                                 |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MT5Client`                 | The single connected client for data, history, calculations, order checking, and order sending                                                                                                                                                                                                       |
+| `build_config`              | Build the underlying MT5 connection config from connection fields; `login` accepts `int \| str \| None` — numeric strings are coerced to `int`, blank strings are treated as unset, and `${ENV_VAR}` / `$ENV_NAME` placeholders in string parameters are expanded when `allow_whole_dollar_env=True` |
+| `substitute_mapping_values` | Generic selected-key environment substitution for downstream configuration adapters                                                                                                                                                                                                                  |
+| `mt5_session`               | Canonical context manager: initialize/login once, yield `MT5Client`, shut down once; a supplied `client=` remains caller-owned.                                                                                                                                                                      |
+| `switch_account`            | Change the account selected by an already-active persistent `MT5Client` with MT5 `login()` only; verifies the requested login/server and does not reinitialize or shut down the terminal                                                                                                             |
+| `Mt5Config`                 | Canonical pdmt5 connection configuration type returned by `build_config` and accepted by managed-session wrappers                                                                                                                                                                                    |
 
 ### Closed-bar rate helpers
 
@@ -78,14 +73,10 @@ MetaTrader 5 returns the still-forming bar as the last row when
 `start_pos=0`. Use these helpers instead of reimplementing bar trimming or
 timestamp normalization in downstream apps.
 
-| Symbol                                           | Role                                                                            |
-| ------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `drop_forming_rate_bar`                          | Remove the last row from chronologically ordered rate data                      |
-| `fetch_latest_closed_rates`                      | Single connected client: fetch `count + 1`, drop forming bar                    |
-| `fetch_latest_closed_rates_indexed`              | Same as above but returns a UTC `DatetimeIndex` named `"time"` (no time column) |
-| `collect_latest_closed_rates_for_accounts`       | Multi-account closed bars with optional retry wrapper                           |
-| `collect_latest_closed_rates_by_granularity`     | Same data keyed by `(symbol, granularity_name)`                                 |
-| `collect_latest_rates_for_accounts_with_retries` | Bounded exponential backoff for transient MT5 errors                            |
+| Symbol                              | Role                                                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `drop_forming_rate_bar`             | Remove the last row from chronologically ordered rate data                                                              |
+| `fetch_latest_closed_rates_indexed` | Connected client: fetch `count + 1`, drop the forming bar, return a UTC `DatetimeIndex` named `"time"` (no time column) |
 
 ### SQLite history collection and rate loading
 
@@ -193,6 +184,20 @@ normalized to `None`.
 
 ## Breaking migration
 
+### 2.0.0: removed unused feature groups
+
+mt5cli 2.0.0 removes four feature groups that no known downstream package
+uses. There is no compatibility shim.
+
+| Removed                                                                                                                                                                                                                                                                                            | Replacement                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `mt5cli.marketdata` and `mt5cli.retry`: `AccountSpec`, `resolve_account_spec(s)`, `collect_latest_rates_for_accounts(_with_retries)`, `collect_latest_closed_rates_for_accounts`, `collect_latest_closed_rates_by_granularity`, `fetch_latest_closed_rates`, and the module-level one-shot readers | Open one `mt5_session()` per account (or call `switch_account`) and use `MT5Client` methods or `fetch_latest_closed_rates_indexed` |
+| `mt5cli.observability`, the `snapshot` CLI command, and `ObservabilityClient`                                                                                                                                                                                                                      | Read `MT5Client.account_info()`, `positions()`, `orders()`, and `terminal_info()` and persist them in the application              |
+| `mt5cli.telemetry` and the `otel` extra                                                                                                                                                                                                                                                            | Instrument history updates in the application                                                                                      |
+| `mt5cli.analytics`, `publish_dashboard`, and the `publish-dashboard` CLI command                                                                                                                                                                                                                   | Query the `history_deals` table or the `positions_reconstructed` view directly                                                     |
+
+### Earlier removals
+
 `create_trading_client()` and `mt5_trading_session()` are removed from the
 package-root API. Replace either with `with mt5_session(config) as client:` and
 retrieve deal history through `client.history_deals()` or
@@ -204,59 +209,6 @@ exports. It does not provide a second connection lifecycle or alternate public
 client type; `from mt5cli import MT5Client, mt5_session` remains the supported
 way to obtain a connected client. Downstream code should import stable names
 from the package root and capability-specific helpers from their owning modules.
-
-### Observability snapshots (SQLite)
-
-These helpers append timestamped account/position/order/terminal snapshot
-rows to a SQLite database. The snapshot tables are created on demand with
-idempotent DDL (`CREATE TABLE IF NOT EXISTS`).
-
-| Symbol                             | Role                                                                                                                                      |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `update_observability`             | Append one timestamped snapshot row per data type from a connected client implementation                                                  |
-| `update_observability_with_config` | Standalone wrapper: opens/closes MT5 connection automatically around `update_observability`                                               |
-| `capture_observability_snapshot`   | MT5-bound half of `update_observability`: reads account/position/order/terminal state, returns an `ObservabilitySnapshot`, writes nothing |
-| `persist_observability_snapshot`   | MT5-free half of `update_observability`: writes an `ObservabilitySnapshot` to SQLite; owns its own connection                             |
-| `ObservabilitySnapshot`            | Frozen, MT5-independent bundle returned by `capture_observability_snapshot` and consumed by `persist_observability_snapshot`              |
-
-`update_observability` and `persist_observability_snapshot` write to the
-SQLite path given by `output=`. The optional `symbols` parameter filters
-`positions_get` / `orders_get` by symbol.
-
-`update_observability(client=...)` is exactly
-`capture_observability_snapshot(client=...)` followed by
-`persist_observability_snapshot(...)`. As with history, a downstream
-application that must keep SQLite writes off an MT5-bound thread calls
-`capture_observability_snapshot` on the thread holding the connected client
-and hands the returned `ObservabilitySnapshot` to a separate persistence
-worker; `persist_observability_snapshot` never accesses MT5 or any
-connection-scoped MT5 state.
-
-Pass the `MT5Client` yielded by `mt5_session()` directly to both
-`update_history(client=...)` and `update_observability(client=...)`. These
-workflows call the facade's canonical data methods (`account_info`, `positions`,
-`orders`, `terminal_info`, `copy_rates_range`, `copy_ticks_range`,
-`history_orders`, and `history_deals`); callers never need a pdmt5 client.
-
-**Snapshot tables** (created by `create_snapshot_tables` in `mt5cli.observability`):
-
-| Table                | Content                                   |
-| -------------------- | ----------------------------------------- |
-| `account_snapshots`  | Balance, equity, margin, free-margin, P&L |
-| `position_snapshots` | Open positions: symbol, volume, profit, … |
-| `order_snapshots`    | Active orders: symbol, type, price, …     |
-| `terminal_snapshots` | Terminal connectivity and build info      |
-| `snapshot_runs`      | Per-run status (`ok` / `error`) timestamp |
-
-`publish_dashboard(source, output_dir)` is a stable package-root helper that
-publishes Parquet analytics datasets and `manifest.json` from an offline
-SQLite history database without connecting to MT5 or modifying the source; see
-[Analytics](analytics.md).
-
-Lower-level snapshot helpers (`create_snapshot_tables`, `start_snapshot_run`,
-`insert_account_snapshot`, `insert_position_snapshots`, `insert_order_snapshots`,
-`insert_terminal_snapshot`, `record_snapshot_run`) are available directly from
-`mt5cli.observability` and are not part of the package-root stable surface.
 
 ### Errors
 
@@ -280,20 +232,17 @@ initialization-error contract: an `Mt5RuntimeError` raised during
 session is yielded, and the terminal is shut down exactly once on both normal
 and exceptional exit.
 
-### History and observability client contracts
+### History client contract
 
-`update_history()` and `update_observability()` type their `client` parameter
-against internal structural protocols defined in `mt5cli.contract` —
-`HistoryClient` (`copy_rates_range`, `copy_ticks_range`, `history_orders`,
-`history_deals`, `symbol_info_as_dict`) and `ObservabilityClient`
-(`account_info`, `terminal_info`, `positions`, `orders`) — instead of `object`
-or `pdmt5.Mt5DataClient`. `MT5Client` satisfies both protocols, so the
-`MT5Client` yielded by `mt5_session()` can be passed directly to
-`update_history(client=...)` and `update_observability(client=...)` without
-any adaptation. Raw pdmt5 method-name fallback logic (for example probing for
-`copy_rates_range_as_df` when `copy_rates_range` is absent) has been removed;
-callers must supply a client that implements the canonical mt5cli method
-names.
+`update_history()` types its `client` parameter against an internal structural
+protocol defined in `mt5cli.contract` — `HistoryClient` (`copy_rates_range`,
+`copy_ticks_range`, `history_orders`, `history_deals`, `symbol_info_as_dict`) —
+instead of `object` or `pdmt5.Mt5DataClient`. `MT5Client` satisfies this
+protocol, so the `MT5Client` yielded by `mt5_session()` can be passed directly
+to `update_history(client=...)` without any adaptation. Raw pdmt5 method-name
+fallback logic (for example probing for `copy_rates_range_as_df` when
+`copy_rates_range` is absent) has been removed; callers must supply a client
+that implements the canonical mt5cli method names.
 
 ## Module-scoped helpers
 
@@ -302,12 +251,10 @@ of the package-root stable surface. Import them directly when needed:
 
 | Module              | Examples                                                                                             |
 | ------------------- | ---------------------------------------------------------------------------------------------------- |
-| `mt5cli.analytics`  | `create_analytics_views`                                                                             |
-| `mt5cli.marketdata` | `copy_rates_from`, `copy_ticks_from`, `account_info`, `symbols`, `mt5_summary`, `latest_rates`       |
 | `mt5cli.schemas`    | `DataKind`, `normalize_dataframe`, `validate_schema`, `DEDUP_KEYS`                                   |
 | `mt5cli.utils`      | `Dataset`, `IfExists`, `detect_format`, `export_dataframe`, `export_dataframe_to_sqlite`             |
 | `mt5cli.converters` | `normalize_symbol`, `ensure_utc`, `ensure_trade_server_time`, `parse_date_range`, `granularity_name` |
-| `mt5cli.exceptions` | `normalize_mt5_exception`, `call_with_normalized_errors`, `is_recoverable_mt5_error`                 |
+| `mt5cli.exceptions` | `normalize_mt5_exception`, `call_with_normalized_errors`                                             |
 
 ## CLI commands
 
@@ -322,11 +269,6 @@ The Typer application in `mt5cli.cli` exposes file-export commands documented in
   string fields before building the MT5 config.
 - Delegate to the same Python APIs described here; they are not duplicated
   business logic.
-
-`snapshot` appends one timestamped row per enabled data type
-(`--with-account`, `--with-positions`, `--with-orders`, `--with-terminal`) and
-never places orders or modifies trading state. It requires `-o/--output` to
-point at a `.db` / SQLite file.
 
 `order-send` is the expert raw-request path; it requires `--yes` and a fully
 constructed request payload. `close-positions` is the safer high-level helper
@@ -355,7 +297,6 @@ notice:
 | ------------------------ | ------------------------------------------------------------------------- |
 | `mt5cli.client`          | `_connected_client`, `_run_with_client`, private coercion helpers         |
 | `mt5cli.history`         | `write_*_dataset`, `deduplicate_history_tables`, `parse_sqlite_timestamp` |
-| `mt5cli.retry`           | `retry_with_backoff`                                                      |
 | `mt5cli.cli`             | Typer command handlers and Click parameter types                          |
 | Leading-underscore names | Any `_`-prefixed function or method                                       |
 
@@ -388,4 +329,4 @@ their own adapter layer.
 importable from `mt5cli`, that all package-root exports are covered by the
 stable set, and that the package-root API exposes only the canonical public
 surface. Module-specific unit tests cover closed-bar, SQLite loading,
-account-resolution, and trading-session behaviors.
+and trading-session behaviors.

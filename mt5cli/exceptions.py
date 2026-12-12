@@ -17,7 +17,6 @@ __all__ = [
     "Mt5OperationError",
     "Mt5SchemaError",
     "call_with_normalized_errors",
-    "is_recoverable_mt5_error",
     "normalize_mt5_exception",
 ]
 
@@ -38,25 +37,6 @@ class Mt5OperationError(Mt5CliError):
 
 class Mt5SchemaError(Mt5CliError):
     """Raised when a DataFrame does not match an expected dataset schema."""
-
-
-_RECOVERABLE_MT5_ERRORS: tuple[type[BaseException], ...] = (
-    Mt5RuntimeError,
-    Mt5ConnectionError,
-)
-
-
-def is_recoverable_mt5_error(exc: BaseException) -> bool:
-    """Return whether an exception is a transient MT5 failure worth retrying.
-
-    Args:
-        exc: Exception raised by MT5 or pdmt5.
-
-    Returns:
-        True for ``Mt5RuntimeError`` and its normalized ``Mt5ConnectionError``
-        form.
-    """
-    return isinstance(exc, _RECOVERABLE_MT5_ERRORS)
 
 
 def normalize_mt5_exception(exc: BaseException) -> BaseException:

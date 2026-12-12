@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 from pdmt5 import TIMEFRAME_MAP, Mt5RuntimeError
 
-from mt5cli import analytics, history
+from mt5cli import history
 from mt5cli.exceptions import Mt5ConnectionError
 from mt5cli.history import (
     DEFAULT_HISTORY_DATASETS,
@@ -34,6 +34,7 @@ from mt5cli.history import (
     build_rate_targets,
     collect_history,
     create_cash_events_view,
+    create_deal_portions_view,
     create_history_indexes,
     create_positions_reconstructed_view,
     deduplicate_history_tables,
@@ -177,20 +178,15 @@ class TestSqliteDynamicIdentifiers:
             assert get_table_columns(conn, "missing") == set()
             assert get_table_columns(conn, "sentinel") == {"value"}
 
-    @pytest.mark.parametrize(
-        "create_view",
-        [analytics._create_view, history._create_history_view],
-        ids=["analytics", "history"],
-    )
     @pytest.mark.parametrize("temporary", [False, True])
     @pytest.mark.parametrize("name", ["ordinary", 'a"quoted"; DROP TABLE sentinel; --'])
     def test_view_replacement(
         self,
-        create_view: Callable[..., None],
         temporary: bool,
         name: str,
     ) -> None:
         """Replace quoted views while preserving persistent views under TEMP."""
+        create_view = history._create_history_view
         with sqlite3.connect(":memory:") as conn:
             conn.execute("CREATE TABLE sentinel (value INTEGER)")
             create_view(conn, name, "SELECT 1 AS value", temporary=False)
@@ -1490,6 +1486,15 @@ class TestDerivedViews:
             assert conn.execute(
                 "SELECT position_id FROM positions_reconstructed",
             ).fetchall() == [(100,)]
+
+    def test_deal_portions_view_skipped_when_columns_missing(self) -> None:
+        """Test deal_portions is not created without position columns."""
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute("CREATE TABLE history_deals(ticket INTEGER)")
+            assert not create_deal_portions_view(conn, {"ticket"})
+            assert conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'deal_portions'",
+            ).fetchone() == (0,)
 
     def test_positions_reconstructed_matches_raw_deal_aggregation(
         self, tmp_path: Path
@@ -3510,56 +3515,31 @@ class TestThrottledHistoryUpdater:
         assert updater.last_update_monotonic is None
 
 
-class TestUpdateHistoryTelemetry:
-    """Tests for telemetry hooks in update_history."""
-
-    def test_update_history_invokes_history_telemetry(
-        self,
-        mocker: MockerFixture,
-        tmp_path: Path,
-    ) -> None:
-        """update_history wraps write_incremental_datasets with telemetry."""
-        mock_client = MagicMock()
-        mock_client.copy_rates_range.return_value = pd.DataFrame()
-        mock_client.history_orders.return_value = pd.DataFrame()
-        mock_client.history_deals.return_value = pd.DataFrame()
-        mock_metrics = MagicMock()
-        mock_cm = MagicMock()
-        mock_cm.__enter__ = MagicMock(return_value=None)
-        mock_cm.__exit__ = MagicMock(return_value=False)
-        mock_metrics.record_history_update.return_value = mock_cm
-        mocker.patch("mt5cli.history.get_metrics", return_value=mock_metrics)
-        update_history(
-            client=mock_client,
-            output=tmp_path / "hist.db",
-            symbols=["EURUSD"],
-            date_to=_TEST_DATE_TO,
-        )
-        mock_metrics.record_history_update.assert_called_once_with(dataset="history")
-
-    def test_update_history_emits_history_rows(
-        self,
-        mocker: MockerFixture,
-        tmp_path: Path,
-    ) -> None:
-        """update_history calls add_history_rows with the SQLite change delta."""
-        mock_client = MagicMock()
-        mock_client.copy_rates_range.return_value = pd.DataFrame()
-        mock_client.history_orders.return_value = pd.DataFrame()
-        mock_client.history_deals.return_value = pd.DataFrame()
-        mock_metrics = MagicMock()
-        mock_cm = MagicMock()
-        mock_cm.__enter__ = MagicMock(return_value=None)
-        mock_cm.__exit__ = MagicMock(return_value=False)
-        mock_metrics.record_history_update.return_value = mock_cm
-        mocker.patch("mt5cli.history.get_metrics", return_value=mock_metrics)
-        update_history(
-            client=mock_client,
-            output=tmp_path / "hist.db",
-            symbols=["EURUSD"],
-            date_to=_TEST_DATE_TO,
-        )
-        mock_metrics.add_history_rows.assert_called_once_with(0, dataset="history")
+def test_update_history_with_empty_responses_writes_no_rows(
+    tmp_path: Path,
+) -> None:
+    """update_history leaves no history rows when MT5 returns empty frames."""
+    mock_client = MagicMock()
+    mock_client.copy_rates_range.return_value = pd.DataFrame()
+    mock_client.history_orders.return_value = pd.DataFrame()
+    mock_client.history_deals.return_value = pd.DataFrame()
+    output = tmp_path / "hist.db"
+    update_history(
+        client=mock_client,
+        output=output,
+        symbols=["EURUSD"],
+        date_to=_TEST_DATE_TO,
+    )
+    with sqlite3.connect(output) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+            )
+        }
+        for table in tables & {"rates", "history_orders", "history_deals"}:
+            query = f"SELECT COUNT(*) FROM {table}"  # ruff: ignore[hardcoded-sql-expression]
+            assert conn.execute(query).fetchone() == (0,)
 
 
 def test_sqlite_round_trip_preserves_naive_server_wall_clock() -> None:

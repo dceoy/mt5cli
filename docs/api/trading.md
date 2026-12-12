@@ -397,18 +397,18 @@ applications.
 
 ## Migration from application-local helpers
 
-| Application-local concern                                | mt5cli replacement                                                     |
-| -------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Manual terminal spawn/kill around trading code           | `with mt5_session(config) as client:`                                  |
-| Local position-side detection                            | `detect_position_side()`                                               |
-| Local margin/volume sizing                               | `calculate_margin_and_volume()`                                        |
-| Local broker volume step normalization                   | `normalize_order_volume()`                                             |
-| Local order or position margin estimation                | `estimate_order_margin()`, `calculate_positions_margin()`              |
-| Local closed-bar fetch from a session                    | `fetch_latest_closed_rates()` or `fetch_latest_closed_rates_indexed()` |
-| Local recent deal history fetch from a session           | `client.recent_history_deals()`                                        |
-| Local broker server clock offset measurement             | `TickClockNormalizer`                                                  |
-| Local SL/TP price derivation                             | `determine_order_limits()`                                             |
-| Throttled SQLite history loop with ad-hoc error handling | `ThrottledHistoryUpdater(suppress_errors=True)`                        |
+| Application-local concern                                | mt5cli replacement                                        |
+| -------------------------------------------------------- | --------------------------------------------------------- |
+| Manual terminal spawn/kill around trading code           | `with mt5_session(config) as client:`                     |
+| Local position-side detection                            | `detect_position_side()`                                  |
+| Local margin/volume sizing                               | `calculate_margin_and_volume()`                           |
+| Local broker volume step normalization                   | `normalize_order_volume()`                                |
+| Local order or position margin estimation                | `estimate_order_margin()`, `calculate_positions_margin()` |
+| Local closed-bar fetch from a session                    | `fetch_latest_closed_rates_indexed()`                     |
+| Local recent deal history fetch from a session           | `client.recent_history_deals()`                           |
+| Local broker server clock offset measurement             | `TickClockNormalizer`                                     |
+| Local SL/TP price derivation                             | `determine_order_limits()`                                |
+| Throttled SQLite history loop with ad-hoc error handling | `ThrottledHistoryUpdater(suppress_errors=True)`           |
 
 Use `mt5_session()` / `MT5Client` for both data collection and generic
 execution helpers.

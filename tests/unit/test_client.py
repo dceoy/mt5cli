@@ -23,15 +23,6 @@ from mt5cli.client import (
     substitute_mapping_values,
 )
 from mt5cli.exceptions import Mt5ConnectionError, Mt5OperationError
-from mt5cli.marketdata import (
-    collect_latest_rates,
-    copy_rates_range,
-    minimum_margins,
-    mt5_summary,
-    mt5_summary_as_df,
-    recent_history_deals,
-    recent_ticks,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -88,17 +79,6 @@ class TestClientProtocolContracts:
         method_name: str,
     ) -> None:
         """MT5Client implements every method required by HistoryClient."""
-        assert callable(getattr(MT5Client, method_name))
-
-    @pytest.mark.parametrize(
-        "method_name",
-        ["account_info", "terminal_info", "positions", "orders"],
-    )
-    def test_mt5_client_satisfies_observability_client_protocol(
-        self,
-        method_name: str,
-    ) -> None:
-        """MT5Client implements every method required by ObservabilityClient."""
         assert callable(getattr(MT5Client, method_name))
 
 
@@ -753,20 +733,6 @@ class TestMT5ClientMethods:
         mock_client.history_orders_get_as_df.assert_not_called()
         mock_client.history_deals_get_as_df.assert_not_called()
 
-    def test_module_function_delegates_to_client(
-        self,
-        mock_client: MagicMock,
-    ) -> None:
-        """Test module-level copy_rates_range delegates to the client."""
-        df = copy_rates_range(
-            "USDJPY",
-            "M1",
-            "2024-01-01",
-            "2024-02-01",
-        )
-        assert isinstance(df, pd.DataFrame)
-        mock_client.copy_rates_range_as_df.assert_called_once()
-
     def test_latest_rates_rejects_non_positive_count(self) -> None:
         """Test latest_rates validates count."""
         with pytest.raises(ValueError, match="count must be positive"):
@@ -777,7 +743,9 @@ class TestMT5ClientMethods:
         mock_client: MagicMock,
     ) -> None:
         """Test multi-target latest rate collection."""
-        result = collect_latest_rates(["EURUSD", "GBPUSD"], ["M1", "H1"], count=3)
+        result = MT5Client().collect_latest_rates(
+            ["EURUSD", "GBPUSD"], ["M1", "H1"], count=3
+        )
         assert set(result) == {
             ("EURUSD", 1),
             ("EURUSD", 16385),
@@ -797,7 +765,7 @@ class TestMT5ClientMethods:
             return_value=mock_client,
         )
 
-        collect_latest_rates(["EURUSD", "GBPUSD"], ["M1", "H1"], count=3)
+        MT5Client().collect_latest_rates(["EURUSD", "GBPUSD"], ["M1", "H1"], count=3)
 
         mt5_data_client.assert_called_once()
         mock_client.initialize_and_login_mt5.assert_called_once()
@@ -834,7 +802,7 @@ class TestMT5ClientMethods:
         mock_client: MagicMock,
     ) -> None:
         """Test recent_history_deals calculates date_from from hours."""
-        result = recent_history_deals(
+        result = MT5Client().recent_history_deals(
             6,
             date_to="2024-01-02T00:00:00",
             group="*",
@@ -911,7 +879,7 @@ class TestMT5ClientMethods:
         mock_client.account_info.return_value = account_info_value
         mock_client.symbols_total.return_value = 42
 
-        assert mt5_summary() == expected
+        assert MT5Client().mt5_summary() == expected
 
     def test_mt5_summary_as_df_stringifies_nested_values(
         self,
@@ -929,7 +897,7 @@ class TestMT5ClientMethods:
         )
         mock_client.symbols_total.return_value = 42
 
-        result = mt5_summary_as_df()
+        result = MT5Client().mt5_summary_as_df()
 
         assert len(result) == 1
         assert result.iloc[0].to_dict() == {
@@ -986,13 +954,12 @@ class TestRecentTicks:
             "bid": [1.0],
         })
         mocker.patch("mt5cli.client.Mt5DataClient", return_value=client)
-        result = recent_ticks(
+        result = MT5Client(config=build_config(login=123)).recent_ticks(
             "EURUSD",
             60,
             date_to=end,
             count=100,
             flags="INFO",
-            config=build_config(login=123),
         )
         assert isinstance(result, pd.DataFrame)
         client.copy_ticks_from_as_df.assert_called_once_with(
@@ -1088,12 +1055,11 @@ class TestRecentTicks:
             "bid": [1.0, 1.1, 1.2],
         })
         mocker.patch("mt5cli.client.Mt5DataClient", return_value=client)
-        result = recent_ticks(
+        result = MT5Client(config=build_config(login=123)).recent_ticks(
             "EURUSD",
             60,
             date_to=end,
             count=0,
-            config=build_config(login=123),
         )
         assert len(result) == 3
         client.copy_ticks_from_as_df.assert_not_called()
@@ -1124,7 +1090,7 @@ class TestMinimumMargins:
         client.mt5.ORDER_TYPE_BUY = 0
         client.mt5.ORDER_TYPE_SELL = 1
         mocker.patch("mt5cli.client.Mt5DataClient", return_value=client)
-        result = minimum_margins("EURUSD", config=build_config(login=123))
+        result = MT5Client(config=build_config(login=123)).minimum_margins("EURUSD")
 
         pd.testing.assert_frame_equal(
             result,

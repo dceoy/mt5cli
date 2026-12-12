@@ -10,8 +10,6 @@ from pdmt5.dataframe import Mt5Config
 import mt5cli
 import mt5cli.cli
 import mt5cli.history
-import mt5cli.marketdata
-import mt5cli.observability
 import mt5cli.trading
 import mt5cli.utils
 from mt5cli import STABLE_SDK_EXPORTS, trading
@@ -60,6 +58,19 @@ def test_stable_exports_are_importable_from_package_root(name: str) -> None:
         "mt5_trading_session",
         "fetch_latest_closed_rates_for_trading_client",
         "fetch_recent_history_deals_for_trading_client",
+        "AccountSpec",
+        "collect_latest_closed_rates_by_granularity",
+        "collect_latest_closed_rates_for_accounts",
+        "collect_latest_rates_for_accounts_with_retries",
+        "fetch_latest_closed_rates",
+        "resolve_account_spec",
+        "resolve_account_specs",
+        "ObservabilitySnapshot",
+        "capture_observability_snapshot",
+        "persist_observability_snapshot",
+        "update_observability",
+        "update_observability_with_config",
+        "publish_dashboard",
     ],
 )
 def test_removed_legacy_apis_are_not_public(name: str) -> None:
@@ -92,8 +103,6 @@ def test_no_other_submodule_defines_a_public_mt5_session() -> None:
     """No submodule defines a second public mt5_session implementation."""
     submodules = [
         mt5cli.history,
-        mt5cli.marketdata,
-        mt5cli.observability,
         mt5cli.trading,
         mt5cli.cli,
         mt5cli.utils,
@@ -124,7 +133,6 @@ def test_stable_sdk_exposes_downstream_adapter_primitives() -> None:
         "Mt5Config",
         "build_config",
         "parse_timeframe",
-        "publish_dashboard",
         "resolve_history_timeframes",
         "substitute_mapping_values",
     ):
@@ -151,8 +159,8 @@ def test_stable_sdk_registry_matches_package_all() -> None:
 
 def test_internal_protocols_stay_out_of_stable_sdk() -> None:
     """Internal structural protocols stay out of the stable SDK surface."""
-    assert "ObservabilityClient" not in mt5cli.STABLE_SDK_EXPORTS
-    assert not hasattr(mt5cli, "ObservabilityClient")
+    assert "HistoryClient" not in mt5cli.STABLE_SDK_EXPORTS
+    assert not hasattr(mt5cli, "HistoryClient")
 
 
 def test_legacy_margin_helper_is_removed() -> None:

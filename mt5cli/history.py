@@ -20,7 +20,6 @@ from .client import mt5_session
 from .converters import ensure_trade_server_time
 from .exceptions import Mt5ConnectionError
 from .schemas import DEDUP_KEYS, REQUIRED_COLUMNS, DataKind, ensure_utc_columns
-from .telemetry import get_metrics
 from .utils import (
     TIMEFRAME_NAMES,
     Dataset,
@@ -1435,7 +1434,7 @@ def create_deal_portions_view(
 
     ``deal_portions`` holds one row per trade deal, except that a
     ``DEAL_ENTRY_INOUT`` reversal is split into a closing and an opening
-    portion. ``positions_reconstructed`` and the analytics views are derived
+    portion. ``positions_reconstructed`` is derived
     from it, so position reconstruction exists once.
 
     Args:
@@ -2787,23 +2786,19 @@ def update_history(  # ruff: ignore[too-many-arguments]
     with closing(sqlite3.connect(request.output_path)) as conn, conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        m = get_metrics()
-        with m.record_history_update(dataset="history"):
-            before = conn.total_changes
-            write_incremental_datasets(
-                conn,
-                client,
-                symbols,
-                request.selected,
-                request.resolved_timeframes,
-                request.resolved_tick_flags,
-                request.fallback_start,
-                request.end,
-                deduplicate=deduplicate,
-                with_views=with_views,
-                include_account_events=include_account_events,
-            )
-            m.add_history_rows(conn.total_changes - before, dataset="history")
+        write_incremental_datasets(
+            conn,
+            client,
+            symbols,
+            request.selected,
+            request.resolved_timeframes,
+            request.resolved_tick_flags,
+            request.fallback_start,
+            request.end,
+            deduplicate=deduplicate,
+            with_views=with_views,
+            include_account_events=include_account_events,
+        )
 
 
 def update_history_with_config(  # ruff: ignore[too-many-arguments]
@@ -2962,30 +2957,26 @@ def persist_history_datasets(capture: HistoryCapture) -> None:
     with closing(sqlite3.connect(capture.output)) as conn, conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        m = get_metrics()
-        with m.record_history_update(dataset="history"):
-            before = conn.total_changes
-            written_columns: dict[Dataset, set[str]] = {}
-            written_tables: set[Dataset] = set()
-            dedup_scopes: dict[Dataset, list[DedupScope]] = {}
-            for group in capture.groups:
-                _persist_captured_group(
-                    conn,
-                    group,
-                    written_columns,
-                    written_tables,
-                    dedup_scopes,
-                )
-            _finalize_incremental_writes(
+        written_columns: dict[Dataset, set[str]] = {}
+        written_tables: set[Dataset] = set()
+        dedup_scopes: dict[Dataset, list[DedupScope]] = {}
+        for group in capture.groups:
+            _persist_captured_group(
                 conn,
-                set(capture.selected_datasets),
+                group,
                 written_columns,
                 written_tables,
                 dedup_scopes,
-                deduplicate=capture.deduplicate,
-                with_views=capture.with_views,
             )
-            m.add_history_rows(conn.total_changes - before, dataset="history")
+        _finalize_incremental_writes(
+            conn,
+            set(capture.selected_datasets),
+            written_columns,
+            written_tables,
+            dedup_scopes,
+            deduplicate=capture.deduplicate,
+            with_views=capture.with_views,
+        )
 
 
 class ThrottledHistoryUpdater:

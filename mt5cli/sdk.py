@@ -4,7 +4,6 @@
 
 from pdmt5.dataframe import Mt5Config
 
-from .analytics import publish_dashboard
 from .client import MT5Client, build_config, mt5_session, substitute_mapping_values
 from .exceptions import (
     Mt5CliError,
@@ -21,22 +20,6 @@ from .history import (
     resolve_history_timeframes,
 )
 from .lifecycle import switch_account
-from .marketdata import (
-    AccountSpec,
-    collect_latest_closed_rates_by_granularity,
-    collect_latest_closed_rates_for_accounts,
-    collect_latest_rates_for_accounts_with_retries,
-    fetch_latest_closed_rates,
-    resolve_account_spec,
-    resolve_account_specs,
-)
-from .observability import (
-    ObservabilitySnapshot,
-    capture_observability_snapshot,
-    persist_observability_snapshot,
-    update_observability,
-    update_observability_with_config,
-)
 from .rates import (
     HistoryCapture,
     ThrottledHistoryUpdater,

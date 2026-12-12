@@ -1,6 +1,6 @@
 [project]
 name = "mt5cli"
-version = "1.8.1"
+version = "2.0.0"
 description = "Generic MT5 data and execution infrastructure for Python applications"
 authors = [{name = "dceoy", email = "dceoy@users.noreply.github.com"}]
 maintainers = [{name = "dceoy", email = "dceoy@users.noreply.github.com"}]
@@ -26,11 +26,6 @@ classifiers = [
 
 [project.optional-dependencies]
 parquet = ["pyarrow >= 19.0.0"]
-otel = [
-  "opentelemetry-api >= 1.23.0",
-  "opentelemetry-sdk >= 1.23.0",
-  "opentelemetry-exporter-otlp-proto-http >= 1.23.0",
-]
 
 [project.scripts]
 mt5cli = "mt5cli.cli:main"
@@ -60,8 +55,6 @@ dev = [
   "pytest-cov >= 5.0.0",
   "pandas-stubs >= 2.2.3.250527",
   "pyarrow >= 19.0.0",
-  "opentelemetry-api >= 1.23.0",
-  "opentelemetry-sdk >= 1.23.0",
   "mkdocs >= 1.6.1",
   "mkdocs-material >= 9.7.6",
   "mkdocstrings[python] >= 1.0.7",
