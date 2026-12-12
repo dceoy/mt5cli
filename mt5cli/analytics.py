@@ -465,12 +465,16 @@ def _manifest_files(path: Path) -> set[str] | None:
         Plain file names listed by the manifest, an empty set when it does not
         exist, or None when it cannot be read.
     """
-    if not path.exists():
-        return set()
     try:
-        manifest: Any = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    try:
+        manifest: Any = json.loads(text)
         entries = cast("list[object]", manifest["datasets"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return None
     files: set[str] = set()
     for entry in entries:
@@ -482,6 +486,13 @@ def _manifest_files(path: Path) -> set[str] | None:
         if isinstance(file_name, str):
             files.add(file_name)
     return files
+
+
+def _generation_file_names(out_dir: Path) -> set[str]:
+    """Return the generation dataset file names present in ``out_dir``."""
+    return {
+        path.name for path in out_dir.iterdir() if _GENERATION_FILE_RE.match(path.name)
+    }
 
 
 def _prune_generations(
@@ -512,12 +523,27 @@ def _prune_generations(
             logger.warning("Could not remove stale dashboard file %s: %s", path, exc)
 
 
-def _file_identity(path: Path) -> _FileIdentity | None:
-    """Return the identity of ``path``, or None when it cannot be stat-ed."""
-    with suppress(OSError):
+def _stat_identity(path: Path) -> tuple[_FileIdentity | None, bool]:
+    """Return the identity of ``path`` and whether it is unknown, not absent.
+
+    Returns:
+        The identity and False, ``(None, False)`` when the file is missing,
+        or ``(None, True)`` when it could not be stat-ed for another reason,
+        so a transient error is never mistaken for a missing file.
+    """
+    try:
         stat = path.stat()
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    return None
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        return None, True
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns), False
+
+
+def _is_recorded_file(path: Path, identity: _FileIdentity) -> bool:
+    """Return whether ``path`` still is the recorded file, or cannot be told."""
+    current, unknown = _stat_identity(path)
+    return unknown or current == identity
 
 
 def _parse_pending_entry(entry: object) -> tuple[str, _FileIdentity]:
@@ -545,22 +571,30 @@ def _parse_pending_entry(entry: object) -> tuple[str, _FileIdentity]:
     )
 
 
-def _load_pending_retirements(out_dir: Path) -> dict[str, _FileIdentity]:
+def _load_pending_retirements(out_dir: Path) -> dict[str, _FileIdentity] | None:
     """Return retirements recorded by an earlier publication.
 
     Returns:
         Fixed-name files awaiting removal keyed by name, empty when none are
-        recorded or the record cannot be read.
+        recorded or the record is corrupt, or None when the record exists but
+        could not be read, so the caller preserves it instead of erasing
+        retirements it may hold.
     """
     path = out_dir / _PENDING_RETIREMENTS_NAME
-    if not path.exists():
-        return {}
     try:
-        entries = cast(
-            "list[object]", json.loads(path.read_text(encoding="utf-8"))["files"]
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        logger.warning(
+            "Could not read pending dashboard retirements %s; keeping the record",
+            path,
         )
+        return None
+    try:
+        entries = cast("list[object]", json.loads(text)["files"])
         return dict(_parse_pending_entry(entry) for entry in entries)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         logger.warning("Ignoring unreadable pending dashboard retirements %s", path)
         return {}
 
@@ -636,27 +670,96 @@ def _write_publication(
 def _retirement_candidates(
     out_dir: Path,
     previous_files: set[str] | None,
-    pending: dict[str, _FileIdentity],
-) -> tuple[set[str], dict[str, _FileIdentity]]:
+    pending_loaded: dict[str, _FileIdentity] | None,
+) -> tuple[dict[str, _FileIdentity], dict[str, _FileIdentity]]:
     """Return fixed-name files to retire now, with their exact identities.
 
     Pending retirements qualify only while the file at that name still has
     the recorded identity, so a replacement export is never removed; files
-    the previous manifest listed qualify with their current identity.
+    the previous manifest listed qualify with their current identity. A
+    pending file that cannot currently be stat-ed is returned separately so
+    its retirement is preserved, not dropped, for the next publication. An
+    unreadable record (``pending_loaded`` is None) contributes no candidates.
     """
+    pending = pending_loaded if pending_loaded is not None else {}
     legacy_files: set[str] = (
         previous_files & _LEGACY_FILE_NAMES if previous_files is not None else set()
     )
-    retirements = {
-        name: identity
-        for name, identity in pending.items()
-        if _file_identity(out_dir / name) == identity
-    }
+    retirements: dict[str, _FileIdentity] = {}
+    unverifiable: dict[str, _FileIdentity] = {}
+    for name, identity in pending.items():
+        current, unknown = _stat_identity(out_dir / name)
+        if unknown:
+            unverifiable[name] = identity
+        elif current == identity:
+            retirements[name] = identity
     for name in legacy_files - pending.keys():
-        identity = _file_identity(out_dir / name)
+        identity, _unknown = _stat_identity(out_dir / name)
         if identity is not None:
             retirements[name] = identity
-    return legacy_files, retirements
+    return retirements, unverifiable
+
+
+def _record_pending_retirements(
+    out_dir: Path,
+    source_path: Path,
+    pending_loaded: dict[str, _FileIdentity] | None,
+    previous_files: set[str] | None,
+    retirements: dict[str, _FileIdentity],
+    unverifiable: dict[str, _FileIdentity],
+) -> None:
+    """Persist the retirements still awaiting removal after pruning.
+
+    A retirement survives while its file still has the recorded identity or
+    cannot currently be told apart from it, and never for the source
+    database. A listed legacy file that gained no retirement (for example
+    because it could not be stat-ed when candidates were chosen) is recorded
+    with its current identity when one can now be read. When the record
+    could not be read at candidate time it is read again and merged, or
+    left byte-identical when it still cannot be read.
+    """
+    pending_after = {
+        name: identity
+        for name, identity in {**unverifiable, **retirements}.items()
+        if _is_recorded_file(out_dir / name, identity)
+        and not _is_same_file(out_dir / name, source_path)
+    }
+    pending = pending_loaded if pending_loaded is not None else {}
+    legacy_files: set[str] = (
+        previous_files & _LEGACY_FILE_NAMES if previous_files is not None else set()
+    )
+    for name in sorted(legacy_files - retirements.keys() - pending.keys()):
+        identity, unknown = _stat_identity(out_dir / name)
+        if identity is not None and not _is_same_file(out_dir / name, source_path):
+            pending_after[name] = identity
+        elif unknown:
+            logger.warning(
+                "Could not stat legacy dashboard file %s; "
+                "its retirement was not recorded",
+                out_dir / name,
+            )
+    if pending_loaded is not None:
+        _write_pending_retirements(out_dir, pending_after)
+        return
+    preserved = _load_pending_retirements(out_dir)
+    if preserved is None:
+        logger.warning(
+            "Keeping pending dashboard retirements %s unread; "
+            "retirements from this publication were not recorded",
+            out_dir / _PENDING_RETIREMENTS_NAME,
+        )
+    else:
+        _write_pending_retirements(
+            out_dir,
+            {
+                **{
+                    name: identity
+                    for name, identity in preserved.items()
+                    if _is_recorded_file(out_dir / name, identity)
+                },
+                **pending_after,
+            },
+        )
 
 
 def publish_dashboard(
@@ -688,6 +791,9 @@ def publish_dashboard(
     inode, size and modification time) and retried on the next publication,
     so a reader holding the file open once cannot strand stale data forever;
     a replacement file at the same name is kept because its identity differs.
+    A record that cannot be read because of an I/O error is kept unchanged,
+    and a retirement whose file cannot currently be stat-ed is likewise kept,
+    so a transient error cannot erase a pending retirement.
     Publications into the same ``output_dir`` are serialized with a lock file
     (``.mt5cli-publish-dashboard.lock``), so an overlapping publication cannot
     remove the files of a newer one.
@@ -718,8 +824,7 @@ def publish_dashboard(
         out_dir,
         [manifest_name, *_INTERNAL_FILE_NAMES],
     )
-    conn, _ = open_existing_sqlite_database(source_path)
-    with closing(conn):
+    with closing(open_existing_sqlite_database(source_path)[0]) as conn:
         frames = _collect_dataset_frames(conn)
     if not frames:
         msg = f"No analytics datasets could be built from {source}"
@@ -747,8 +852,9 @@ def publish_dashboard(
     with _publication_lock(out_dir):
         previous_files = _manifest_files(manifest_path)
         _write_publication(out_dir, frames, files, manifest, manifest_path)
-        legacy_files, retirements = _retirement_candidates(
-            out_dir, previous_files, _load_pending_retirements(out_dir)
+        pending_loaded = _load_pending_retirements(out_dir)
+        retirements, unverifiable = _retirement_candidates(
+            out_dir, previous_files, pending_loaded
         )
         if previous_files is None:
             logger.warning(
@@ -756,29 +862,25 @@ def publish_dashboard(
             )
             _prune_generations(
                 out_dir,
-                {
-                    path.name
-                    for path in out_dir.iterdir()
-                    if _GENERATION_FILE_RE.match(path.name)
-                },
+                _generation_file_names(out_dir),
                 set(retirements),
                 source_path,
             )
         else:
             _prune_generations(
                 out_dir,
-                set(files.values()) | (previous_files - legacy_files),
+                set(files.values())
+                | (previous_files - (previous_files & _LEGACY_FILE_NAMES)),
                 set(retirements),
                 source_path,
             )
-        _write_pending_retirements(
+        _record_pending_retirements(
             out_dir,
-            {
-                name: identity
-                for name, identity in retirements.items()
-                if _file_identity(out_dir / name) == identity
-                and not _is_same_file(out_dir / name, source_path)
-            },
+            source_path,
+            pending_loaded,
+            previous_files,
+            retirements,
+            unverifiable,
         )
     logger.info("Published %d dashboard datasets to %s", len(frames), out_dir)
     return manifest
