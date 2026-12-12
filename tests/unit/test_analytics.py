@@ -21,7 +21,7 @@ from mt5cli.observability import create_snapshot_tables, start_snapshot_run
 
 if TYPE_CHECKING:
     import os
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 _DEALS_DDL = (
     "CREATE TABLE history_deals ("
@@ -1614,17 +1614,18 @@ class TestPublishDashboardConsistency:
         assert not (out / "trades.parquet").exists()
         assert "Ignoring unreadable pending" in caplog.text
 
-    def test_unwritable_pending_retirements_are_logged(
+    def test_unwritable_pending_retirements_fail_before_manifest_switch(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A record that cannot be stored does not fail the publication."""
+        """A record that cannot be stored fails before the manifest changes."""
         path, out = self._legacy_manifest_dir(tmp_path)
         staged = out / ".mt5cli-pending-retirements.json.tmp"
         staged.mkdir()
         stale = out / "trades.parquet"
+        manifest_before = (out / "manifest.json").read_bytes()
         real_unlink = Path.unlink
 
         def failing_unlink(self: Path, *, missing_ok: bool = False) -> None:
@@ -1633,10 +1634,18 @@ class TestPublishDashboardConsistency:
             real_unlink(self, missing_ok=missing_ok)
 
         monkeypatch.setattr(Path, "unlink", failing_unlink)
-        publish_dashboard(path, out)
+        with pytest.raises(OSError, match="pending-retirements"):
+            publish_dashboard(path, out)
         assert stale.exists()
+        assert (out / "manifest.json").read_bytes() == manifest_before
         assert "Could not record pending" in caplog.text
         assert staged.is_dir()
+        monkeypatch.undo()
+        staged.rmdir()
+
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
 
     def _record_failed_retirement(
         self,
@@ -1665,9 +1674,8 @@ class TestPublishDashboardConsistency:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A one-off read error on the record does not erase the retirement."""
+        """A one-off read error on the record is retried and still retires."""
         path, out = self._legacy_manifest_dir(tmp_path)
         stale = out / "trades.parquet"
         record = self._record_failed_retirement(path, out, stale, monkeypatch)
@@ -1684,12 +1692,6 @@ class TestPublishDashboardConsistency:
 
         monkeypatch.setattr(Path, "read_text", failing_read_text)
         publish_dashboard(path, out)
-        assert stale.exists()
-        assert record.exists()
-        assert "keeping the record" in caplog.text
-        monkeypatch.undo()
-
-        publish_dashboard(path, out)
         assert not stale.exists()
         assert not record.exists()
         assert (out / "equity.parquet").read_bytes() == b"unlisted"
@@ -1697,11 +1699,12 @@ class TestPublishDashboardConsistency:
     def test_pending_retirement_preserved_when_record_stays_unreadable(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A record that cannot be read all refresh long is left byte-identical."""
+        """A record unreadable all refresh long fails before the switch."""
         path, out = self._legacy_manifest_dir(tmp_path)
         stale = out / "trades.parquet"
         record = self._record_failed_retirement(path, out, stale, monkeypatch)
         recorded = record.read_bytes()
+        manifest_before = (out / "manifest.json").read_bytes()
         real_read_text = Path.read_text
 
         def failing_read_text(
@@ -1712,13 +1715,16 @@ class TestPublishDashboardConsistency:
             return real_read_text(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", failing_read_text)
-        publish_dashboard(path, out)
+        with pytest.raises(OSError, match="pending dashboard retirements"):
+            publish_dashboard(path, out)
         assert stale.exists()
         assert record.read_bytes() == recorded
+        assert (out / "manifest.json").read_bytes() == manifest_before
         monkeypatch.undo()
 
         publish_dashboard(path, out)
         assert not stale.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
 
     def test_pending_retirement_survives_transient_stat_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1744,16 +1750,16 @@ class TestPublishDashboardConsistency:
         assert not stale.exists()
         assert not record.exists()
 
-    def test_manifest_read_error_treated_as_unreadable(
+    def test_manifest_read_error_fails_before_manifest_switch(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A manifest read error still retries recorded pending retirements."""
+        """A persistent manifest read error stops before replacing it."""
         path, out = self._legacy_manifest_dir(tmp_path)
         stale = out / "trades.parquet"
-        self._record_failed_retirement(path, out, stale, monkeypatch)
+        record = self._record_failed_retirement(path, out, stale, monkeypatch)
+        manifest_before = (out / "manifest.json").read_bytes()
         real_read_text = Path.read_text
 
         def failing_read_text(
@@ -1764,14 +1770,81 @@ class TestPublishDashboardConsistency:
             return real_read_text(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", failing_read_text)
+        with pytest.raises(OSError, match="previous dashboard manifest"):
+            publish_dashboard(path, out)
+        assert stale.exists()
+        assert record.exists()
+        assert (out / "manifest.json").read_bytes() == manifest_before
+        monkeypatch.undo()
+
         publish_dashboard(path, out)
         assert not stale.exists()
-        assert "was unreadable" in caplog.text
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
+
+    def test_transient_manifest_read_failure_on_first_upgrade_retires_legacy(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A failed first manifest read strands no legacy file after recovery.
+
+        Regression: with a legacy manifest and no pending record yet, a
+        transient manifest read error used to replace the only record
+        linking ``trades.parquet`` to the dashboard, so no later refresh
+        could retire it.
+        """
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        assert not (out / ".mt5cli-pending-retirements.json").exists()
+        manifest_before = (out / "manifest.json").read_bytes()
+        real_read_text = Path.read_text
+
+        def failing_read_text(
+            self: Path, *args: str | None, **kwargs: str | None
+        ) -> str:
+            if self.name == "manifest.json":
+                raise PermissionError(self)
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", failing_read_text)
+        with pytest.raises(OSError, match="previous dashboard manifest"):
+            publish_dashboard(path, out)
+        assert stale.exists()
+        assert (out / "manifest.json").read_bytes() == manifest_before
+        monkeypatch.undo()
+
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
+
+    def test_transient_manifest_read_error_is_retried(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A one-off manifest read error recovers on the in-lock retry."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        real_read_text = Path.read_text
+        failures = [1]
+
+        def failing_read_text(
+            self: Path, *args: str | None, **kwargs: str | None
+        ) -> str:
+            if self.name == "manifest.json" and failures[0] > 0:
+                failures[0] -= 1
+                raise PermissionError(self)
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", failing_read_text)
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
 
     def test_legacy_retirement_recorded_after_transient_stat_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A legacy file unstatable at candidate time is recorded once stat works."""
+        """A legacy file unstatable once is retried and retired the same round."""
         path, out = self._legacy_manifest_dir(tmp_path)
         stale = out / "trades.parquet"
         record = out / ".mt5cli-pending-retirements.json"
@@ -1786,23 +1859,19 @@ class TestPublishDashboardConsistency:
 
         monkeypatch.setattr(Path, "stat", failing_stat)
         publish_dashboard(path, out)
-        assert stale.exists()
-        assert record.exists()
-        monkeypatch.undo()
-
-        publish_dashboard(path, out)
         assert not stale.exists()
         assert not record.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
 
-    def test_legacy_retirement_unrecorded_when_stat_stays_unavailable(
+    def test_legacy_retirement_stat_failure_fails_before_manifest_switch(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A legacy file that cannot be stat-ed is kept and the gap is logged."""
+        """A legacy file that stays unstatable fails with the manifest intact."""
         path, out = self._legacy_manifest_dir(tmp_path)
         stale = out / "trades.parquet"
+        manifest_before = (out / "manifest.json").read_bytes()
         real_stat = Path.stat
 
         def failing_stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
@@ -1811,10 +1880,16 @@ class TestPublishDashboardConsistency:
             return real_stat(self, follow_symlinks=follow_symlinks)
 
         monkeypatch.setattr(Path, "stat", failing_stat)
-        publish_dashboard(path, out)
+        with pytest.raises(OSError, match="Could not stat legacy"):
+            publish_dashboard(path, out)
         assert stale.read_bytes() == b"legacy"
+        assert (out / "manifest.json").read_bytes() == manifest_before
         assert not (out / ".mt5cli-pending-retirements.json").exists()
-        assert "its retirement was not recorded" in caplog.text
+        monkeypatch.undo()
+
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
 
     def test_pending_retirement_dropped_when_file_replaced_after_prune(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1997,3 +2072,298 @@ class TestPublishDashboardConsistency:
         assert stale.exists()
         assert "Could not remove stale dashboard file" in caplog.text
         assert _manifest_files(manifest) <= {p.name for p in out.iterdir()}
+
+    def test_unlistable_directory_keeps_pending_retirement(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A listing failure prunes nothing but strands no legacy file."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        record = out / ".mt5cli-pending-retirements.json"
+        real_iterdir = Path.iterdir
+
+        def failing_iterdir(self: Path) -> Iterator[Path]:
+            if self == out:
+                raise PermissionError(self)
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", failing_iterdir)
+        publish_dashboard(path, out)
+        assert stale.exists()
+        assert record.exists()
+        assert "Could not list dashboard directory" in caplog.text
+        monkeypatch.undo()
+
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert not record.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
+
+    def test_manifest_vanishing_on_retry_is_treated_as_missing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A manifest gone on the retry is a missing manifest, not an error."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        real_read_text = Path.read_text
+        calls = [0]
+
+        def flaky_read_text(self: Path, *args: str | None, **kwargs: str | None) -> str:
+            if self.name == "manifest.json":
+                calls[0] += 1
+                if calls[0] == 1:
+                    raise PermissionError(self)
+                raise FileNotFoundError(self)
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", flaky_read_text)
+        publish_dashboard(path, out)
+        assert stale.exists()
+
+    def test_pending_record_vanishing_on_retry_is_treated_as_missing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pending record gone on the retry is an absent record."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        record = self._record_failed_retirement(path, out, stale, monkeypatch)
+        real_read_text = Path.read_text
+        calls = [0]
+
+        def flaky_read_text(self: Path, *args: str | None, **kwargs: str | None) -> str:
+            if self.name == record.name:
+                calls[0] += 1
+                if calls[0] == 1:
+                    raise PermissionError(self)
+                raise FileNotFoundError(self)
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", flaky_read_text)
+        publish_dashboard(path, out)
+        assert stale.exists()
+
+    def test_pending_record_clear_failure_is_logged(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """An empty record that cannot be cleared does not fail publication."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        (out / "trades.parquet").unlink()
+        record = out / ".mt5cli-pending-retirements.json"
+        real_unlink = Path.unlink
+
+        def failing_unlink(self: Path, *, missing_ok: bool = False) -> None:
+            if self == record:
+                raise PermissionError(self)
+            real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", failing_unlink)
+        publish_dashboard(path, out)
+        assert "Could not clear pending" in caplog.text
+        assert (out / "manifest.json").exists()
+
+    def test_pending_retirement_for_source_file_is_skipped(
+        self, tmp_path: Path
+    ) -> None:
+        """A pending retirement naming the source database is never applied."""
+        db = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        source = out / "trades.parquet"
+        source.write_bytes(db.read_bytes())
+        (out / "manifest.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "datasets": [{"name": "trades", "file": "trades.parquet"}],
+            }),
+            encoding="utf-8",
+        )
+        stat = source.stat()
+        (out / ".mt5cli-pending-retirements.json").write_text(
+            json.dumps({
+                "files": [
+                    {
+                        "name": "trades.parquet",
+                        "device": stat.st_dev,
+                        "inode": stat.st_ino,
+                        "size": stat.st_size,
+                        "mtime_ns": stat.st_mtime_ns,
+                    }
+                ]
+            }),
+            encoding="utf-8",
+        )
+        publish_dashboard(source, out)
+        assert source.read_bytes() == db.read_bytes()
+
+    def test_pending_retirement_kept_when_source_check_unavailable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An untellable source check keeps a pending retirement, unapplied."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        record = self._record_failed_retirement(path, out, stale, monkeypatch)
+        real_samefile = Path.samefile
+
+        def failing_samefile(self: Path, other: Path, /) -> bool:
+            if stale in {self, other}:
+                raise PermissionError(self)
+            return real_samefile(self, other)
+
+        monkeypatch.setattr(Path, "samefile", failing_samefile)
+        publish_dashboard(path, out)
+        assert stale.exists()
+        assert record.exists()
+        monkeypatch.undo()
+
+        publish_dashboard(path, out)
+        assert not stale.exists()
+
+    def test_legacy_file_stat_seen_at_record_time_is_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A legacy file statable only at record time still gets recorded."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        record = out / ".mt5cli-pending-retirements.json"
+        real_stat_identity = analytics_module._stat_identity_with_retry  # pyright: ignore[reportPrivateUsage]
+        calls = [0]
+
+        def missing_then_real(
+            path: Path,
+        ) -> tuple[tuple[int, int, int, int] | None, bool]:
+            if path == stale:
+                calls[0] += 1
+                if calls[0] == 1:
+                    return None, False
+            return real_stat_identity(path)
+
+        monkeypatch.setattr(
+            analytics_module, "_stat_identity_with_retry", missing_then_real
+        )
+        publish_dashboard(path, out)
+        assert stale.exists()
+        assert record.exists()
+        monkeypatch.undo()
+
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
+
+    def test_legacy_file_unstatable_after_source_check_fails_publication(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stat failure after a definite source check fails pre-switch."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        manifest_before = (out / "manifest.json").read_bytes()
+        real_stat_identity = analytics_module._stat_identity_with_retry  # pyright: ignore[reportPrivateUsage]
+
+        def unknown_for_stale(
+            path: Path,
+        ) -> tuple[tuple[int, int, int, int] | None, bool]:
+            if path == stale:
+                return None, True
+            return real_stat_identity(path)
+
+        monkeypatch.setattr(
+            analytics_module, "_stat_identity_with_retry", unknown_for_stale
+        )
+        with pytest.raises(OSError, match="Could not stat legacy"):
+            publish_dashboard(path, out)
+        assert stale.exists()
+        assert (out / "manifest.json").read_bytes() == manifest_before
+
+    def test_legacy_file_unstatable_at_record_time_is_logged(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A legacy file vanishing from stat at record time logs the gap."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        real_stat_identity = analytics_module._stat_identity_with_retry  # pyright: ignore[reportPrivateUsage]
+        calls = [0]
+
+        def missing_then_unknown(
+            path: Path,
+        ) -> tuple[tuple[int, int, int, int] | None, bool]:
+            if path == stale:
+                calls[0] += 1
+                if calls[0] == 1:
+                    return None, False
+                if calls[0] == 2:
+                    return None, True
+            return real_stat_identity(path)
+
+        monkeypatch.setattr(
+            analytics_module, "_stat_identity_with_retry", missing_then_unknown
+        )
+        publish_dashboard(path, out)
+        assert stale.exists()
+        assert "re-derived next publication" in caplog.text
+
+    def test_post_switch_record_failure_keeps_pre_switch_record(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A failed post-prune record store keeps the pre-switch record."""
+        path, out = self._legacy_manifest_dir(tmp_path)
+        stale = out / "trades.parquet"
+        record = out / ".mt5cli-pending-retirements.json"
+        real_write = analytics_module._write_pending_retirements  # pyright: ignore[reportPrivateUsage]
+        calls = [0]
+
+        def fail_second_write(
+            out_dir: Path, pending: dict[str, tuple[int, int, int, int]]
+        ) -> None:
+            calls[0] += 1
+            if calls[0] == 2:
+                raise PermissionError(record)
+            real_write(out_dir, pending)
+
+        monkeypatch.setattr(
+            analytics_module, "_write_pending_retirements", fail_second_write
+        )
+        publish_dashboard(path, out)
+        assert not stale.exists()
+        assert record.exists()
+        assert "recorded before the manifest switch" in caplog.text
+        monkeypatch.undo()
+
+        publish_dashboard(path, out)
+        assert not record.exists()
+
+    def test_unlistable_directory_with_malformed_manifest_is_logged(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A listing failure with a malformed manifest prunes nothing."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        stale = out / "trades.20000101T000000Z-ffffffff.parquet"
+        stale.write_bytes(b"old")
+        (out / "manifest.json").write_text("not json", encoding="utf-8")
+        real_iterdir = Path.iterdir
+
+        def failing_iterdir(self: Path) -> Iterator[Path]:
+            if self == out:
+                raise PermissionError(self)
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", failing_iterdir)
+        publish_dashboard(path, out)
+        assert stale.exists()
+        assert "Could not list dashboard directory" in caplog.text
+        assert "Not pruning" in caplog.text

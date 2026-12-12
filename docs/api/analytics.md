@@ -50,10 +50,13 @@ reader still holds it open), the retirement is recorded in
 `.mt5cli-pending-retirements.json` together with the file's identity (device,
 inode, size and modification time) and retried on the next publication, so
 stale data cannot persist indefinitely; a replacement file at the same name
-has a different identity and is kept. A record that cannot be read because of
-an I/O error is kept unchanged, and a retirement whose file cannot currently
-be stat-ed is likewise kept, so a transient error cannot erase a pending
-retirement. Fixed-name files that no manifest
+has a different identity and is kept. Retirements are resolved and recorded
+before the manifest switch, so a transient failure to read the previous
+manifest or the pending record, to stat a listed legacy file, or to store
+the pending record fails the publication with the previous manifest
+untouched instead of erasing the only record of a stale file; a pending
+retirement whose file cannot currently be stat-ed is likewise kept, because
+its identity is already recorded. Fixed-name files that no manifest
 listed, and other files in the directory, are left alone. Publications into the same directory are
 serialized with a lock file (`.mt5cli-publish-dashboard.lock`), so an
 overlapping publication cannot remove the files of a newer one. Use one
