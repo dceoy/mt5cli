@@ -20,20 +20,34 @@ manifest = publish_dashboard("history.db", "dist/data")
 ```
 
 Publication never connects to MetaTrader 5 and never modifies the source
-database (analytics views are created as connection-local TEMP views). It
-requires the `parquet` extra (`pip install "mt5cli[parquet]"`).
+database (analytics views are created as connection-local TEMP views). All
+datasets are read inside one SQLite read transaction, so a concurrent history
+writer cannot make them disagree. It requires the `parquet` extra
+(`pip install "mt5cli[parquet]"`).
 
-| File                        | Source view                                                                                           |
-| --------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `trades.parquet`            | `analytics_trades`                                                                                    |
-| `daily_pnl.parquet`         | `analytics_daily_pnl`                                                                                 |
-| `strategy_stats.parquet`    | `analytics_strategy_stats`                                                                            |
-| `equity.parquet`            | `analytics_equity`                                                                                    |
-| `account_snapshots.parquet` | `account_snapshots` joined to successful runs                                                         |
-| `manifest.json`             | `schema_version`, `generated_at`, `mt5cli_version`, and per dataset `name`, `file`, `rows`, `columns` |
+| Dataset (`name`)    | Source view                                   |
+| ------------------- | --------------------------------------------- |
+| `trades`            | `analytics_trades`                            |
+| `daily_pnl`         | `analytics_daily_pnl`                         |
+| `strategy_stats`    | `analytics_strategy_stats`                    |
+| `equity`            | `analytics_equity`                            |
+| `account_snapshots` | `account_snapshots` joined to successful runs |
+
+Each publication writes its datasets as new generation-specific files named
+`<name>.<generation>.parquet` (for example
+`trades.20261212T081500Z-1a2b3c4d.parquet`) and then atomically replaces the
+manifest (`manifest.json` by default). The manifest holds `schema_version`,
+`generated_at`, `mt5cli_version`, and per dataset `name`, `file`, `rows`,
+`columns`; readers must open the dataset `file` listed in the manifest rather
+than a fixed file name. A failed publication leaves the previous manifest and
+its files untouched. After a successful switch, generation files referenced by
+neither the new nor the previous manifest are removed, so readers holding the
+previous manifest can still finish; other files in the directory (including
+fixed-name files written by earlier mt5cli versions) are left alone. Use one
+manifest per output directory.
 
 Datasets whose source tables are missing are skipped and omitted from the
-manifest. The manifest is written last. `manifest_name` must be a plain file name (no `/`, `\\`, drive prefix or `..`) that is not the name of a dataset file; otherwise `ValueError` is raised before anything is written (the CLI reports it as a usage error).
+manifest. `manifest_name` must be a plain file name (no `/`, `\\`, drive prefix or `..`) that is not the name of a dataset file; otherwise `ValueError` is raised before anything is written (the CLI reports it as a usage error). Publication also raises `ValueError` before writing when the manifest or a dataset file would resolve to the source database (including through relative paths, symlinks or hard links).
 
 ## Analytics views
 

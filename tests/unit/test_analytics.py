@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
-from typing import TYPE_CHECKING
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 import pytest
 
+import mt5cli.analytics as analytics_module
 from mt5cli.analytics import create_analytics_views, publish_dashboard
 from mt5cli.history import create_positions_reconstructed_view, get_table_columns
 from mt5cli.observability import create_snapshot_tables, start_snapshot_run
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Callable
 
 _DEALS_DDL = (
     "CREATE TABLE history_deals ("
@@ -107,6 +112,18 @@ def _query(path: Path, sql: str) -> pd.DataFrame:
 
 def _approx(expected: object) -> object:
     return pytest.approx(expected)  # pyright: ignore[reportUnknownMemberType]
+
+
+_GENERATION_FILE = re.compile(r"^(?P<name>[a-z_]+)\.\d{8}T\d{6}Z-[0-9a-f]{8}\.parquet$")
+
+
+def _dataset(out: Path, manifest: dict[str, Any], name: str) -> pd.DataFrame:
+    entry = next(d for d in manifest["datasets"] if d["name"] == name)
+    return pd.read_parquet(out / entry["file"])
+
+
+def _manifest_files(manifest: dict[str, Any]) -> set[str]:
+    return {d["file"] for d in manifest["datasets"]}
 
 
 @pytest.fixture
@@ -890,21 +907,25 @@ class TestPublishDashboard:
             "equity",
             "account_snapshots",
         ]
-        trades = pd.read_parquet(out / "trades.parquet")
+        trades = _dataset(out, manifest, "trades")
         assert sorted(trades["position_id"]) == [100, 101, 102, 103]
-        assert pd.read_parquet(out / "account_snapshots.parquet")[
-            "equity"
-        ].tolist() == [1010.0]
+        assert _dataset(out, manifest, "account_snapshots")["equity"].tolist() == [
+            1010.0
+        ]
         written = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         assert written == manifest
         assert written["schema_version"] == 1
         assert written["generated_at"]
         trades_entry = written["datasets"][0]
-        assert trades_entry["file"] == "trades.parquet"
+        match = _GENERATION_FILE.match(trades_entry["file"])
+        assert match is not None
+        assert match["name"] == "trades"
         assert trades_entry["rows"] == 4
         assert "net_profit" in trades_entry["columns"]
+        generations = {d["file"].split(".")[1] for d in written["datasets"]}
+        assert len(generations) == 1
         assert sorted(p.name for p in out.iterdir()) == sorted([
-            *(f"{n}.parquet" for n in names),
+            *_manifest_files(written),
             "manifest.json",
         ])
         assert "analytics_trades" not in {
@@ -959,9 +980,9 @@ class TestPublishDashboard:
         """Typed Parquet columns do not depend on whether rows or NULLs exist."""
         path = _make_db(tmp_path / "history.db", rows=rows)
         out = tmp_path / "out"
-        publish_dashboard(path, out)
-        trades = pd.read_parquet(out / "trades.parquet")
-        stats = pd.read_parquet(out / "strategy_stats.parquet")
+        manifest = publish_dashboard(path, out)
+        trades = _dataset(out, manifest, "trades")
+        stats = _dataset(out, manifest, "strategy_stats")
         assert str(trades["position_id"].dtype) == "Int64"
         assert str(trades["magic"].dtype) == "Int64"
         assert str(trades["net_profit"].dtype) == "float64"
@@ -1041,3 +1062,438 @@ class TestPublishDashboard:
         with pytest.raises(ValueError, match="not found"):
             publish_dashboard(tmp_path / "nope.db", tmp_path / "out")
         assert not (tmp_path / "nope.db").exists()
+
+    @pytest.mark.parametrize(
+        "manifest_name",
+        ["trades.20240101T000000Z-0123abcd.parquet", "account_snapshots.parquet"],
+    )
+    def test_rejects_generation_and_absent_dataset_names(
+        self, tmp_path: Path, manifest_name: str
+    ) -> None:
+        """Any dataset-like file name is rejected as a manifest name."""
+        path = _make_db(tmp_path / "history.db")
+        with pytest.raises(ValueError, match="collides"):
+            publish_dashboard(path, tmp_path / "out", manifest_name=manifest_name)
+
+
+class TestPublishDashboardSourceSafety:
+    """The source database is never replaced by dashboard output (#246)."""
+
+    @staticmethod
+    def _source(tmp_path: Path) -> tuple[Path, bytes]:
+        path = _make_db(tmp_path / "history.db")
+        return path, path.read_bytes()
+
+    def test_rejects_manifest_named_like_source(self, tmp_path: Path) -> None:
+        """A manifest written over the source database is rejected."""
+        path, original = self._source(tmp_path)
+        with pytest.raises(ValueError, match="overwrite the source"):
+            publish_dashboard(path, tmp_path, manifest_name="history.db")
+        assert path.read_bytes() == original
+
+    def test_rejects_relative_alias_of_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Relative paths that resolve to the source are rejected."""
+        path, original = self._source(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError, match="overwrite the source"):
+            publish_dashboard(
+                "history.db", Path("sub") / "..", manifest_name="history.db"
+            )
+        assert path.read_bytes() == original
+
+    def test_rejects_symlinked_output_dir(self, tmp_path: Path) -> None:
+        """An output directory symlinked to the source directory is rejected."""
+        path, original = self._source(tmp_path)
+        link = tmp_path / "link"
+        link.symlink_to(tmp_path, target_is_directory=True)
+        with pytest.raises(ValueError, match="overwrite the source"):
+            publish_dashboard(path, link, manifest_name="history.db")
+        assert path.read_bytes() == original
+
+    def test_rejects_hard_link_to_source(self, tmp_path: Path) -> None:
+        """A destination hard-linked to the source is rejected."""
+        path, original = self._source(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "m.json").hardlink_to(path)
+        with pytest.raises(ValueError, match="overwrite the source"):
+            publish_dashboard(path, out, manifest_name="m.json")
+        assert path.read_bytes() == original
+
+    def test_rejects_dataset_destination_aliasing_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A generated dataset path that resolves to the source is rejected."""
+        out = tmp_path / "out"
+        out.mkdir()
+        path = _make_db(out / "trades.20240101T000000Z-0123abcd.parquet")
+        original = path.read_bytes()
+
+        def fixed_token(_nbytes: int) -> str:
+            return "0123abcd"
+
+        class _FrozenDatetime:
+            @staticmethod
+            def now(_tz: object) -> datetime:
+                return datetime(2024, 1, 1, tzinfo=UTC)
+
+        monkeypatch.setattr(analytics_module.secrets, "token_hex", fixed_token)
+
+        monkeypatch.setattr(analytics_module, "datetime", _FrozenDatetime)
+        with pytest.raises(ValueError, match="overwrite the source"):
+            publish_dashboard(path, out)
+        assert path.read_bytes() == original
+        assert sorted(p.name for p in out.iterdir()) == [path.name]
+
+    def test_never_prunes_source_named_like_generation(self, tmp_path: Path) -> None:
+        """A source database named like a generation file survives pruning."""
+        out = tmp_path / "out"
+        out.mkdir()
+        path = _make_db(out / "trades.20240101T000000Z-0123abcd.parquet")
+        original = path.read_bytes()
+        publish_dashboard(path, out)
+        publish_dashboard(path, out)
+        assert path.read_bytes() == original
+
+
+class TestPublishDashboardConsistency:
+    """Publication reads one snapshot and switches generations atomically."""
+
+    def test_large_magic_survives_null_magic_rows(self, tmp_path: Path) -> None:
+        """Integers above 2**53 stay exact when the column has NULLs (#248)."""
+        large = 9_007_199_254_740_993
+        path = _make_db(
+            tmp_path / "history.db",
+            rows=[
+                (
+                    1,
+                    1,
+                    "EURUSD",
+                    "2024-01-01 10:00:00",
+                    0,
+                    0,
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    large,
+                ),
+                (
+                    2,
+                    1,
+                    "EURUSD",
+                    "2024-01-01 11:00:00",
+                    1,
+                    1,
+                    1.0,
+                    1.1,
+                    5.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    large,
+                ),
+                (
+                    3,
+                    2,
+                    "EURUSD",
+                    "2024-01-02 10:00:00",
+                    0,
+                    0,
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    7,
+                ),
+                (
+                    4,
+                    2,
+                    "EURUSD",
+                    "2024-01-02 10:30:00",
+                    0,
+                    0,
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    8,
+                ),
+                (
+                    5,
+                    2,
+                    "EURUSD",
+                    "2024-01-02 11:00:00",
+                    1,
+                    1,
+                    2.0,
+                    1.1,
+                    5.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    7,
+                ),
+            ],
+        )
+        out = tmp_path / "out"
+        manifest = publish_dashboard(path, out)
+        trades = _dataset(out, manifest, "trades").sort_values("position_id")
+        magics = trades["magic"].tolist()
+        assert magics[0] == large
+        assert magics[1] is pd.NA
+        stats = _dataset(out, manifest, "strategy_stats")
+        assert large in stats["magic"].dropna().tolist()
+
+    def test_datasets_come_from_one_snapshot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A commit between dataset reads does not split the publication (#250)."""
+        path = tmp_path / "history.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+        _make_db(
+            path,
+            rows=[
+                (
+                    1,
+                    1,
+                    "EURUSD",
+                    "2024-01-01 10:00:00",
+                    0,
+                    0,
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1,
+                ),
+                (
+                    2,
+                    1,
+                    "EURUSD",
+                    "2024-01-01 11:00:00",
+                    1,
+                    1,
+                    1.0,
+                    1.1,
+                    10.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1,
+                ),
+            ],
+        )
+        original: Callable[[sqlite3.Connection, str], pd.DataFrame] = (
+            analytics_module._read_sql_frame  # pyright: ignore[reportPrivateUsage]
+        )
+        writes: list[bool] = []
+
+        def read_then_write(conn: sqlite3.Connection, sql: str) -> pd.DataFrame:
+            frame = original(conn, sql)
+            if not writes:
+                assert conn.in_transaction
+                with closing(sqlite3.connect(path)) as writer, writer:
+                    writer.execute(
+                        "UPDATE history_deals SET profit = 25 WHERE ticket = 2"
+                    )
+                writes.append(True)
+            return frame
+
+        monkeypatch.setattr(analytics_module, "_read_sql_frame", read_then_write)
+        out = tmp_path / "out"
+        manifest = publish_dashboard(path, out)
+        assert writes == [True]
+        totals = {
+            name: float(_dataset(out, manifest, name)["net_profit"].sum())
+            for name in ("trades", "daily_pnl", "strategy_stats")
+        }
+        assert totals == {"trades": 10.0, "daily_pnl": 10.0, "strategy_stats": 10.0}
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute(
+                "SELECT profit FROM history_deals WHERE ticket = 2"
+            ).fetchone() == (25.0,)
+
+    @staticmethod
+    def _two_trade_db(tmp_path: Path) -> Path:
+        return _make_db(
+            tmp_path / "history.db",
+            rows=[
+                (
+                    1,
+                    1,
+                    "EURUSD",
+                    "2024-01-01 10:00:00",
+                    0,
+                    0,
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1,
+                ),
+                (
+                    2,
+                    1,
+                    "EURUSD",
+                    "2024-01-01 11:00:00",
+                    1,
+                    1,
+                    1.0,
+                    1.1,
+                    25.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1,
+                ),
+            ],
+        )
+
+    def test_failed_refresh_keeps_previous_publication(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failure after one file moved in keeps the old manifest whole (#251)."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        first = publish_dashboard(path, out)
+        before = {p.name: p.read_bytes() for p in out.iterdir()}
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.executemany(
+                f"INSERT INTO history_deals VALUES ({', '.join('?' * 13)})",  # ruff: ignore[hardcoded-sql-expression]
+                [
+                    (
+                        3,
+                        2,
+                        "EURUSD",
+                        "2024-01-02 10:00:00",
+                        0,
+                        0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1,
+                    ),
+                    (
+                        4,
+                        2,
+                        "EURUSD",
+                        "2024-01-02 11:00:00",
+                        1,
+                        1,
+                        1.0,
+                        1.1,
+                        10.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1,
+                    ),
+                ],
+            )
+        real_replace = Path.replace
+
+        def failing_replace(self: Path, target: str | Path) -> Path:
+            if Path(target).name.startswith("daily_pnl."):
+                raise PermissionError(target)
+            return real_replace(self, target)
+
+        monkeypatch.setattr(Path, "replace", failing_replace)
+        with pytest.raises(PermissionError):
+            publish_dashboard(path, out)
+        monkeypatch.undo()
+
+        assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+        assert len(_dataset(out, first, "trades")) == 1
+        assert _dataset(out, first, "daily_pnl")["net_profit"].sum() == _approx(25.0)
+
+    def test_keeps_previous_generation_and_prunes_older(self, tmp_path: Path) -> None:
+        """Readers of the previous manifest keep their files; older ones go."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        (out / "notes").mkdir(parents=True)
+        (out / "equity.20000101T000000Z-ffffffff.parquet").mkdir()
+        (out / "trades.parquet").write_bytes(b"legacy")
+        first = publish_dashboard(path, out)
+        second = publish_dashboard(path, out)
+        assert _manifest_files(first) <= {p.name for p in out.iterdir()}
+        third = publish_dashboard(path, out)
+        names = {p.name for p in out.iterdir()}
+        assert not _manifest_files(first) & names
+        assert _manifest_files(second) | _manifest_files(third) <= names
+        assert {"notes", "trades.parquet", "manifest.json"} <= names
+        assert (out / "equity.20000101T000000Z-ffffffff.parquet").is_dir()
+
+    @pytest.mark.parametrize(
+        "previous",
+        ["not json", json.dumps({"schema_version": 1})],
+        ids=["invalid-json", "missing-datasets"],
+    )
+    def test_unreadable_previous_manifest_disables_pruning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, previous: str
+    ) -> None:
+        """Without a readable previous manifest no old file is removed."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        stale = out / "trades.20000101T000000Z-ffffffff.parquet"
+        stale.write_bytes(b"old")
+        (out / "manifest.json").write_text(previous, encoding="utf-8")
+        publish_dashboard(path, out)
+        assert stale.exists()
+        assert "Not pruning" in caplog.text
+
+    def test_malformed_manifest_entries_are_ignored(self, tmp_path: Path) -> None:
+        """Entries without a file name do not keep stale generation files."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        stale = out / "trades.20000101T000000Z-ffffffff.parquet"
+        stale.write_bytes(b"old")
+        (out / "manifest.json").write_text(
+            json.dumps({"datasets": [{"name": "trades"}, "junk"]}),
+            encoding="utf-8",
+        )
+        publish_dashboard(path, out)
+        assert not stale.exists()
+
+    def test_prune_failure_is_logged(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A stale file that cannot be removed does not fail publication."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        stale = out / "trades.20000101T000000Z-ffffffff.parquet"
+        stale.write_bytes(b"old")
+        real_unlink = Path.unlink
+
+        def failing_unlink(self: Path, *, missing_ok: bool = False) -> None:
+            if self == stale:
+                raise PermissionError(self)
+            real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", failing_unlink)
+        manifest = publish_dashboard(path, out)
+        assert stale.exists()
+        assert "Could not remove stale dashboard file" in caplog.text
+        assert _manifest_files(manifest) <= {p.name for p in out.iterdir()}

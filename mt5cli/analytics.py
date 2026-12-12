@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import secrets
 import tempfile
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 
@@ -84,6 +86,15 @@ _VIEW_DATASETS: tuple[tuple[str, str], ...] = (
     ("daily_pnl", "analytics_daily_pnl"),
     ("strategy_stats", "analytics_strategy_stats"),
     ("equity", "analytics_equity"),
+)
+_DATASET_NAMES: tuple[str, ...] = (
+    *(dataset for dataset, _ in _VIEW_DATASETS),
+    "account_snapshots",
+)
+# Each publication writes its datasets under a fresh generation id and switches
+# the manifest last, so a manifest never points at files of another publication.
+_GENERATION_FILE_RE = re.compile(
+    rf"^(?:{'|'.join(_DATASET_NAMES)})\.\d{{8}}T\d{{6}}Z-[0-9a-f]{{8}}\.parquet$",
 )
 _ACCOUNT_SNAPSHOTS_SQL = (
     'SELECT r."observed_at" AS "time", s.*'
@@ -282,27 +293,56 @@ def _apply_schema(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.astype(dtypes)
 
 
+def _read_sql_frame(conn: sqlite3.Connection, sql: str) -> pd.DataFrame:
+    """Read a query, keeping integer columns exact next to NULLs.
+
+    Returns:
+        The rows as a frame; fixed integer columns are nullable ``Int64`` built
+        from the SQLite values, never through ``float64``.
+    """
+    # nosemgrep: formatted-sql-query, sqlalchemy-execute-raw-query
+    cursor = conn.execute(sql)
+    columns = [str(description[0]) for description in cursor.description]
+    rows = cursor.fetchall()
+    frame = pd.DataFrame.from_records(rows, columns=columns, coerce_float=True)
+    for position, column in enumerate(columns):
+        if column in _INT_COLUMNS:
+            frame[column] = pd.array([row[position] for row in rows], dtype="Int64")
+    return frame
+
+
 def _collect_dataset_frames(conn: sqlite3.Connection) -> dict[str, pd.DataFrame]:
-    frames: dict[str, pd.DataFrame] = {}
-    if create_analytics_views(conn, temporary=True):
-        for dataset, view in _VIEW_DATASETS:
-            frames[dataset] = _apply_schema(
-                pd.read_sql_query(  # pyright: ignore[reportUnknownMemberType]
-                    f'SELECT * FROM "{view}"',  # ruff: ignore[hardcoded-sql-expression]
-                    conn,
-                ),
+    """Read every dataset from one SQLite read snapshot.
+
+    Returns:
+        Frames keyed by dataset name, all read inside one read transaction so
+        a concurrent writer cannot make datasets disagree.
+    """
+    conn.execute("BEGIN")
+    try:
+        # Touch the main database so the snapshot is fixed before schema checks.
+        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        frames: dict[str, pd.DataFrame] = {}
+        if create_analytics_views(conn, temporary=True):
+            for dataset, view in _VIEW_DATASETS:
+                frames[dataset] = _apply_schema(
+                    _read_sql_frame(
+                        conn,
+                        f'SELECT * FROM "{view}"',  # ruff: ignore[hardcoded-sql-expression]
+                    ),
+                )
+        else:
+            logger.warning(
+                "Skipping trade analytics: history_deals is missing or invalid"
             )
-    else:
-        logger.warning("Skipping trade analytics: history_deals is missing or invalid")
-    if _account_snapshots_available(conn):
-        frames["account_snapshots"] = _apply_schema(
-            pd.read_sql_query(  # pyright: ignore[reportUnknownMemberType]
-                _ACCOUNT_SNAPSHOTS_SQL,
-                conn,
-            ),
-        )
-    else:
-        logger.warning("Skipping account_snapshots: snapshot tables are missing")
+        if _account_snapshots_available(conn):
+            frames["account_snapshots"] = _apply_schema(
+                _read_sql_frame(conn, _ACCOUNT_SNAPSHOTS_SQL),
+            )
+        else:
+            logger.warning("Skipping account_snapshots: snapshot tables are missing")
+    finally:
+        conn.rollback()
     return frames
 
 
@@ -335,6 +375,113 @@ def _validate_manifest_name(manifest_name: str) -> str:
     return manifest_name
 
 
+def _is_dataset_file_name(name: str) -> bool:
+    return name in {f"{dataset}.parquet" for dataset in _DATASET_NAMES} or bool(
+        _GENERATION_FILE_RE.match(name),
+    )
+
+
+def _is_same_file(path: Path, source: Path) -> bool:
+    if path.resolve() == source.resolve():
+        return True
+    with suppress(OSError):
+        return path.samefile(source)
+    return False
+
+
+def _reject_source_destinations(source: Path, out_dir: Path, names: list[str]) -> None:
+    """Refuse to publish over the source database.
+
+    Raises:
+        ValueError: If any destination resolves to the source database.
+    """
+    for name in names:
+        if _is_same_file(out_dir / name, source):
+            msg = f"Dashboard output {name!r} would overwrite the source {source}"
+            raise ValueError(msg)
+
+
+def _manifest_files(path: Path) -> set[str] | None:
+    """Return the dataset files a published manifest references.
+
+    Returns:
+        Plain file names listed by the manifest, an empty set when it does not
+        exist, or None when it cannot be read.
+    """
+    if not path.exists():
+        return set()
+    try:
+        manifest: Any = json.loads(path.read_text(encoding="utf-8"))
+        entries = cast("list[object]", manifest["datasets"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    files: set[str] = set()
+    for entry in entries:
+        file_name = (
+            cast("dict[str, object]", entry).get("file")
+            if isinstance(entry, dict)
+            else None
+        )
+        if isinstance(file_name, str):
+            files.add(file_name)
+    return files
+
+
+def _prune_generations(out_dir: Path, keep: set[str], source: Path) -> None:
+    """Remove generation files that neither the new nor the previous manifest uses.
+
+    Files that do not look like generation dataset files, and the source
+    database, are never removed. Removal failures are logged, not raised.
+    """
+    for path in out_dir.iterdir():
+        if (
+            path.name in keep
+            or not _GENERATION_FILE_RE.match(path.name)
+            or not path.is_file()
+            or _is_same_file(path, source)
+        ):
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            logger.warning("Could not remove stale dashboard file %s: %s", path, exc)
+
+
+def _write_publication(
+    out_dir: Path,
+    frames: dict[str, pd.DataFrame],
+    files: dict[str, str],
+    manifest: dict[str, Any],
+    manifest_path: Path,
+) -> None:
+    """Move staged generation files into place, then switch the manifest.
+
+    On failure, dataset files already moved in are removed again; the previous
+    manifest and the files it lists are never touched.
+    """
+    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
+        staged = Path(tmp)
+        for name, frame in frames.items():
+            export_dataframe(frame, staged / files[name], "parquet")
+        staged_manifest = staged / manifest_path.name
+        staged_manifest.write_text(
+            json.dumps(manifest, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        published: list[Path] = []
+        try:
+            for file_name in files.values():
+                target = out_dir / file_name
+                (staged / file_name).replace(target)
+                published.append(target)
+            staged_manifest.replace(manifest_path)
+        except BaseException:
+            for path in published:
+                with suppress(OSError):
+                    path.unlink()
+            raise
+
+
 def publish_dashboard(
     source: str | Path,
     output_dir: str | Path,
@@ -343,16 +490,24 @@ def publish_dashboard(
 ) -> dict[str, Any]:
     """Publish Parquet datasets and a manifest for static dashboards.
 
-    Reads an existing SQLite history database without modifying it or
-    connecting to MetaTrader 5, and writes ``trades``, ``daily_pnl``,
-    ``strategy_stats``, ``equity`` and ``account_snapshots`` Parquet files plus
-    a manifest into ``output_dir``. Datasets whose source tables are missing
-    are skipped and omitted from the manifest. The manifest is written last
-    so readers never see it before the datasets it lists.
+    Reads an existing SQLite history database from one read snapshot without
+    modifying it or connecting to MetaTrader 5, and writes ``trades``,
+    ``daily_pnl``, ``strategy_stats``, ``equity`` and ``account_snapshots``
+    Parquet files plus a manifest into ``output_dir``. Datasets whose source
+    tables are missing are skipped and omitted from the manifest.
+
+    Each publication writes new generation-specific dataset files
+    (``<dataset>.<generation>.parquet``) and then atomically replaces the
+    manifest, so readers that follow the manifest's ``file`` entries always see
+    one complete publication. A failed publication leaves the previous manifest
+    and its files untouched. After the switch, generation files referenced by
+    neither the new nor the previous manifest are removed, so readers holding
+    the previous manifest can still finish.
 
     Args:
         source: Path to the SQLite history database.
-        output_dir: Directory receiving the Parquet files and manifest.
+        output_dir: Directory receiving the Parquet files and manifest. Use one
+            manifest per directory.
         manifest_name: File name (no directory components, and not the name of a
             dataset file) of the manifest inside ``output_dir``.
 
@@ -361,45 +516,49 @@ def publish_dashboard(
 
     Raises:
         ValueError: If the source database is invalid, ``manifest_name`` is not a
-            plain file name or collides with a dataset file, or no dataset can be
-            built.
+            plain file name or collides with a dataset file, an output would
+            overwrite the source database, or no dataset can be built.
     """
     manifest_name = _validate_manifest_name(manifest_name)
-    conn, _ = open_existing_sqlite_database(source)
+    if _is_dataset_file_name(manifest_name):
+        msg = f"Manifest name collides with dashboard dataset: {manifest_name}"
+        raise ValueError(msg)
+    source_path = Path(source)
+    out_dir = Path(output_dir)
+    _reject_source_destinations(source_path, out_dir, [manifest_name])
+    conn, _ = open_existing_sqlite_database(source_path)
     with closing(conn):
         frames = _collect_dataset_frames(conn)
     if not frames:
         msg = f"No analytics datasets could be built from {source}"
         raise ValueError(msg)
-    dataset_files = {f"{name}.parquet" for name in frames}
-    if manifest_name in dataset_files:
-        msg = f"Manifest name collides with dashboard dataset: {manifest_name}"
-        raise ValueError(msg)
-    out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    generated_at = datetime.now(UTC)
+    generation = f"{generated_at:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+    files = {name: f"{name}.{generation}.parquet" for name in frames}
+    _reject_source_destinations(source_path, out_dir, list(files.values()))
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
         "mt5cli_version": _mt5cli_version(),
         "datasets": [
             {
                 "name": name,
-                "file": f"{name}.parquet",
+                "file": files[name],
                 "rows": len(frame),
                 "columns": [str(column) for column in frame.columns],
             }
             for name, frame in frames.items()
         ],
     }
-    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
-        staged = Path(tmp)
-        for name, frame in frames.items():
-            export_dataframe(frame, staged / f"{name}.parquet", "parquet")
-        (staged / manifest_name).write_text(
-            json.dumps(manifest, indent=2) + "\n",
-            encoding="utf-8",
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = out_dir / manifest_name
+    previous_files = _manifest_files(manifest_path)
+    _write_publication(out_dir, frames, files, manifest, manifest_path)
+    if previous_files is None:
+        logger.warning(
+            "Not pruning old dashboard files: %s was unreadable", manifest_path
         )
-        for name in [f"{name}.parquet" for name in frames] + [manifest_name]:
-            (staged / name).replace(out_dir / name)
+    else:
+        _prune_generations(out_dir, set(files.values()) | previous_files, source_path)
     logger.info("Published %d dashboard datasets to %s", len(frames), out_dir)
     return manifest

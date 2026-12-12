@@ -227,7 +227,7 @@ History orders and deals are fetched per symbol and concatenated, so the symbol 
 
 ### Static dashboard publication
 
-`mt5cli -o dist/data/manifest.json publish-dashboard --sqlite3 history.db` (or `mt5cli.publish_dashboard("history.db", "dist/data")`) writes `trades`, `daily_pnl`, `strategy_stats`, `equity`, and `account_snapshots` Parquet files plus a `manifest.json` from canonical `analytics_*` views, ready for static hosting and DuckDB-Wasm. It never connects to MT5 and requires the `parquet` extra. See `docs/api/analytics.md`.
+`mt5cli -o dist/data/manifest.json publish-dashboard --sqlite3 history.db` (or `mt5cli.publish_dashboard("history.db", "dist/data")`) writes `trades`, `daily_pnl`, `strategy_stats`, `equity`, and `account_snapshots` Parquet files plus a `manifest.json` from canonical `analytics_*` views, ready for static hosting and DuckDB-Wasm. Dataset files carry a per-publication generation in their names and the manifest is switched atomically, so read each dataset's `file` from the manifest. It never connects to MT5 and requires the `parquet` extra. See `docs/api/analytics.md`.
 
 ### Account snapshots (SQLite)
 

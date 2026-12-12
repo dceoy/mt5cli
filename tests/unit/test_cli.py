@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 
 from mt5cli.cli import (
     _execute_export,  # type: ignore[reportPrivateUsage]
+    _execution_results_to_df,  # type: ignore[reportPrivateUsage]
     _ExportContext,  # type: ignore[reportPrivateUsage]
     _parse_datetime_parameter,  # type: ignore[reportPrivateUsage]
     _parse_request_parameter,  # type: ignore[reportPrivateUsage]
@@ -31,6 +33,8 @@ from mt5cli.cli import (
     history_gaps,
     main,
 )
+from mt5cli.trading import _execution_receipt  # type: ignore[reportPrivateUsage]
+from mt5cli.utils import export_dataframe
 
 runner = CliRunner()
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -2097,8 +2101,11 @@ class TestPublishDashboardCommand:
             ["-o", str(manifest), "publish-dashboard", "--sqlite3", str(source)],
         )
         assert result.exit_code == 0, result.output
-        assert (tmp_path / "dist" / "trades.parquet").exists()
-        assert manifest.exists()
+        written = json.loads(manifest.read_text(encoding="utf-8"))
+        trades_file = next(
+            d["file"] for d in written["datasets"] if d["name"] == "trades"
+        )
+        assert (tmp_path / "dist" / trades_file).exists()
 
     def test_rejects_non_json_manifest(self, tmp_path: Path) -> None:
         """A non-JSON -o path is rejected."""
@@ -2129,3 +2136,59 @@ class TestPublishDashboardCommand:
         )
         assert result.exit_code != 0
         assert "not found" in result.output
+
+
+_LARGE_DEAL_TICKET = 9_007_199_254_740_993  # 2**53 + 1, not exact in float64
+
+
+@pytest.mark.parametrize(
+    ("output_format", "suffix"),
+    [
+        ("csv", "csv"),
+        ("json", "json"),
+        ("parquet", "parquet"),
+        ("sqlite3", "db"),
+    ],
+)
+def test_execution_results_keep_large_tickets_next_to_rejections(
+    tmp_path: Path,
+    output_format: str,
+    suffix: str,
+) -> None:
+    """Mixed filled and rejected receipts export exact deal tickets (#249)."""
+    mt5 = MagicMock()
+    mt5.TRADE_RETCODE_DONE = 10009
+    mt5.TRADE_RETCODE_PLACED = 10008
+    mt5.TRADE_RETCODE_DONE_PARTIAL = 10010
+    results = [
+        _execution_receipt(
+            mt5=mt5,
+            symbol="X",
+            order_side="SELL",
+            request={"volume": 1.0},
+            response={"retcode": retcode, "deal": deal},
+        )
+        for retcode, deal in ((10009, _LARGE_DEAL_TICKET), (10006, 0))
+    ]
+    frame = _execution_results_to_df(results)
+    output = tmp_path / f"close.{suffix}"
+
+    export_dataframe(frame, output, output_format)
+
+    tickets: list[object]
+    if output_format == "csv":
+        tickets = pd.read_csv(output, dtype={"deal_ticket": "Int64"})[
+            "deal_ticket"
+        ].tolist()
+    elif output_format == "json":
+        tickets = [
+            row["deal_ticket"] for row in json.loads(output.read_text(encoding="utf-8"))
+        ]
+    elif output_format == "parquet":
+        tickets = pd.read_parquet(output)["deal_ticket"].tolist()
+    else:
+        with closing(sqlite3.connect(output)) as conn:
+            tickets = [row[0] for row in conn.execute("SELECT deal_ticket FROM data")]
+    assert tickets[0] == _LARGE_DEAL_TICKET
+    assert isinstance(tickets[0], int)
+    assert tickets[1] is None or tickets[1] is pd.NA

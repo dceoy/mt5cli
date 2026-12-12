@@ -18,7 +18,7 @@ from .exceptions import Mt5OperationError
 from .history import drop_forming_rate_bar
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Mapping, Sequence
+    from collections.abc import Callable, Hashable, Mapping, Sequence
     from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -2522,7 +2522,10 @@ def calculate_volume_by_margin(
     Returns:
         Largest stepped volume whose actual margin (from ``order_calc_margin``)
         fits within ``available_margin``, rounded down to symbol volume
-        constraints; ``0.0`` when no affordable step exists.
+        constraints; ``0.0`` when no affordable step exists. Margin is assumed
+        non-decreasing in volume; the linear estimate from the minimum lot only
+        seeds the search, which expands past it up to ``volume_max`` (or a
+        bounded number of doublings when the broker reports no cap).
 
     Raises:
         Mt5OperationError: If symbol volume constraints or tick data are invalid.
@@ -2549,38 +2552,68 @@ def calculate_volume_by_margin(
     min_margin = float(client.order_calc_margin(order_type, symbol, volume_min, price))
     if min_margin <= 0 or min_margin > available_margin:
         return 0.0
-    lo = 0
-    hi = int(
-        max(
-            0,
-            floor(
-                (
-                    (
-                        min(available_margin / min_margin * volume_min, volume_max)
-                        if volume_max > 0
-                        else available_margin / min_margin * volume_min
-                    )
-                    - volume_min
-                )
-                / volume_step
-                + 1e-12
-            ),
-        )
+
+    def affordable(index: int) -> bool:
+        volume = round(volume_min + index * volume_step, 10)
+        actual = float(client.order_calc_margin(order_type, symbol, volume, price))
+        return 0 < actual <= available_margin
+
+    max_index = (
+        max(0, floor((volume_max - volume_min) / volume_step + 1e-12))
+        if volume_max > 0
+        else None
     )
-    best = -1
-
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        normalized = round(volume_min + mid * volume_step, 10)
-        actual = float(client.order_calc_margin(order_type, symbol, normalized, price))
-
-        if actual > 0 and actual <= available_margin:
-            best = mid
-            lo = mid + 1
+    # The linear estimate from the minimum lot is only a starting point: a
+    # rounded-up minimum-lot margin makes it undershoot the affordable maximum.
+    estimate = max(
+        0,
+        floor(
+            (available_margin / min_margin * volume_min - volume_min) / volume_step
+            + 1e-12
+        ),
+    )
+    if max_index is not None:
+        estimate = min(estimate, max_index)
+    # Invariant: ``lo`` is affordable (index 0 is the checked minimum lot) and
+    # every index above ``hi`` is unaffordable or beyond the broker cap.
+    if estimate == 0 or affordable(estimate):
+        lo, hi = _expand_affordable_volume_index(affordable, estimate, max_index)
+    else:
+        lo, hi = 0, estimate - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if affordable(mid):
+            lo = mid
         else:
             hi = mid - 1
+    return round(volume_min + lo * volume_step, 10)
 
-    return round(volume_min + best * volume_step, 10) if best >= 0 else 0.0
+
+_MAX_VOLUME_SEARCH_EXPANSIONS = 32
+
+
+def _expand_affordable_volume_index(
+    affordable: Callable[[int], bool],
+    start: int,
+    max_index: int | None,
+) -> tuple[int, int]:
+    """Grow an affordable volume index until an unaffordable step or the cap.
+
+    Returns:
+        ``(lo, hi)`` where ``lo`` is affordable and indices above ``hi`` are
+        unaffordable or beyond ``max_index``.
+    """
+    lo = start
+    stride = max(1, start)
+    for _ in range(_MAX_VOLUME_SEARCH_EXPANSIONS):
+        if max_index is not None and lo >= max_index:
+            return lo, lo
+        probe = lo + stride if max_index is None else min(lo + stride, max_index)
+        if not affordable(probe):
+            return lo, probe - 1
+        lo = probe
+        stride *= 2
+    return lo, lo
 
 
 def determine_order_limits(
@@ -2930,6 +2963,20 @@ def _current_stop_loss(value: object) -> float | None:
     return _optional_price(value)
 
 
+def _tightens_stop_loss(
+    client: _Mt5ClientProtocol,
+    *,
+    position_type: object,
+    current_sl: float | None,
+    candidate_sl: float,
+) -> bool:
+    if current_sl is None:
+        return True
+    if position_type == client.mt5.POSITION_TYPE_BUY:
+        return candidate_sl > current_sl
+    return candidate_sl < current_sl
+
+
 def _trailing_stop_loss(
     client: _Mt5ClientProtocol,
     *,
@@ -2944,12 +2991,15 @@ def _trailing_stop_loss(
     if position_type == client.mt5.POSITION_TYPE_BUY:
         if bid is not None:
             next_sl = round(bid * (1.0 - trailing_stop_ratio), digits)
-            if current_sl is not None and current_sl >= next_sl:
-                next_sl = None
     elif position_type == client.mt5.POSITION_TYPE_SELL and ask is not None:
         next_sl = round(ask * (1.0 + trailing_stop_ratio), digits)
-        if current_sl is not None and current_sl <= next_sl:
-            next_sl = None
+    if next_sl is None or not _tightens_stop_loss(
+        client,
+        position_type=position_type,
+        current_sl=current_sl,
+        candidate_sl=next_sl,
+    ):
+        return None
     return next_sl
 
 
@@ -2968,6 +3018,29 @@ def calculate_trailing_stop_updates(
     Missing symbol metadata returns an empty update map. Positions with a
     missing side-specific tick price are skipped.
     """
+    return {
+        ticket: stop_loss
+        for ticket, (_, stop_loss) in _trailing_stop_candidates(
+            client,
+            symbol=symbol,
+            trailing_stop_ratio=trailing_stop_ratio,
+            magic=magic,
+        ).items()
+    }
+
+
+def _trailing_stop_candidates(
+    client: _Mt5ClientProtocol,
+    *,
+    symbol: str,
+    trailing_stop_ratio: float,
+    magic: int | None,
+) -> dict[int, tuple[object, float]]:
+    """Return per-ticket ``(position_type, stop_loss)`` trailing candidates.
+
+    Returns:
+        Candidates keyed by ticket, keeping the side they were computed for.
+    """
     _require_protective_ratio(trailing_stop_ratio, "trailing_stop_ratio")
     positions = _filter_positions(
         get_positions_frame(client, symbol=symbol), magic=magic
@@ -2981,14 +3054,15 @@ def calculate_trailing_stop_updates(
     if digits is None:
         return {}
 
-    updates: dict[int, float] = {}
+    candidates: dict[int, tuple[object, float]] = {}
     for row in positions.to_dict("records"):
         ticket = _position_ticket(row.get("ticket"))
         if ticket is None:
             continue
+        position_type = row.get("type")
         next_sl = _trailing_stop_loss(
             client,
-            position_type=row.get("type"),
+            position_type=position_type,
             current_sl=_current_stop_loss(row.get("sl")),
             bid=bid,
             ask=ask,
@@ -2997,8 +3071,8 @@ def calculate_trailing_stop_updates(
         )
         if next_sl is None:
             continue
-        updates[ticket] = next_sl
-    return updates
+        candidates[ticket] = (position_type, next_sl)
+    return candidates
 
 
 def update_trailing_stop_loss_for_open_positions(
@@ -3011,24 +3085,49 @@ def update_trailing_stop_loss_for_open_positions(
 ) -> list[OrderExecutionResult]:
     """Update open positions whose trailing stop loss should move favorably.
 
+    Candidates are computed from one position read and rechecked against a
+    second read just before sending: a position whose side changed, or whose
+    stop loss already equals or beats the candidate (for example after a manual
+    or concurrent tightening), is skipped so a stop is never loosened. The
+    newest take profit is kept.
+
     Returns:
         Normalized execution results for positions that need an SL update.
     """
-    updates = calculate_trailing_stop_updates(
+    candidates = _trailing_stop_candidates(
         client,
         symbol=symbol,
         trailing_stop_ratio=trailing_stop_ratio,
         magic=magic,
     )
+    if not candidates:
+        return []
+    positions = _filter_positions(
+        get_positions_frame(client),
+        symbols=symbol,
+        tickets=list(candidates),
+        magic=magic,
+    )
     results: list[OrderExecutionResult] = []
-    for ticket, stop_loss in updates.items():
-        results.extend(
-            update_sltp_for_open_positions(
+    for row in positions.to_dict("records"):
+        ticket = _position_ticket(row.get("ticket"))
+        candidate = None if ticket is None else candidates.pop(ticket, None)
+        if candidate is None:
+            continue
+        position_type, stop_loss = candidate
+        if row.get("type") != position_type or not _tightens_stop_loss(
+            client,
+            position_type=position_type,
+            current_sl=_current_stop_loss(row.get("sl")),
+            candidate_sl=stop_loss,
+        ):
+            continue
+        results.append(
+            _send_sltp_update(
                 client,
-                symbol=symbol,
-                tickets=[ticket],
+                row,
                 stop_loss=stop_loss,
-                magic=magic,
+                take_profit=None,
                 dry_run=dry_run,
             ),
         )
@@ -3057,6 +3156,64 @@ def _populate_sltp_request(
     return "BUY" if row["type"] == mt5.POSITION_TYPE_BUY else "SELL"
 
 
+def _send_sltp_update(
+    client: _Mt5ClientProtocol,
+    row: Mapping[Hashable, Any],
+    *,
+    stop_loss: float | None,
+    take_profit: float | None,
+    dry_run: bool,
+) -> OrderExecutionResult:
+    symbol = str(row["symbol"])
+    side: OrderSide = "BUY"
+    mt5: Any = object()
+    request: dict[str, object] = {}
+    try:
+        mt5 = client.mt5
+        side = _populate_sltp_request(
+            request,
+            mt5,
+            row,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+        )
+    except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
+        return _execution_receipt(
+            mt5=mt5,
+            symbol=symbol,
+            order_side=side,
+            request=request,
+            dry_run=dry_run,
+            error=exc,
+        )
+    if dry_run:
+        return _execution_receipt(
+            mt5=mt5,
+            symbol=symbol,
+            order_side=side,
+            request=request,
+            dry_run=True,
+        )
+    try:
+        ensure_symbol_selected(client, symbol)
+        response = client.order_send(request)
+    except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
+        return _execution_receipt(
+            mt5=mt5,
+            symbol=symbol,
+            order_side=side,
+            request=request,
+            error=exc,
+        )
+    return _execution_receipt(
+        mt5=mt5,
+        symbol=symbol,
+        order_side=side,
+        request=request,
+        response=response,
+    )
+
+
 def update_sltp_for_open_positions(
     client: _Mt5ClientProtocol,
     *,
@@ -3078,68 +3235,16 @@ def update_sltp_for_open_positions(
         tickets=tickets,
         magic=magic,
     )
-    results: list[OrderExecutionResult] = []
-    for row in positions.to_dict("records"):
-        symbol = str(row["symbol"])
-        side: OrderSide = "BUY"
-        mt5: Any = object()
-        request: dict[str, object] = {}
-        try:
-            mt5 = client.mt5
-            side = _populate_sltp_request(
-                request,
-                mt5,
-                row,
-                stop_loss=stop_loss,
-                take_profit=take_profit,
-            )
-        except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
-            results.append(
-                _execution_receipt(
-                    mt5=mt5,
-                    symbol=symbol,
-                    order_side=side,
-                    request=request,
-                    dry_run=dry_run,
-                    error=exc,
-                )
-            )
-            continue
-        if dry_run:
-            results.append(
-                _execution_receipt(
-                    mt5=mt5,
-                    symbol=symbol,
-                    order_side=side,
-                    request=request,
-                    dry_run=True,
-                )
-            )
-            continue
-        try:
-            ensure_symbol_selected(client, symbol)
-            response = client.order_send(request)
-        except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
-            results.append(
-                _execution_receipt(
-                    mt5=mt5,
-                    symbol=symbol,
-                    order_side=side,
-                    request=request,
-                    error=exc,
-                )
-            )
-            continue
-        results.append(
-            _execution_receipt(
-                mt5=mt5,
-                symbol=symbol,
-                order_side=side,
-                request=request,
-                response=response,
-            )
+    return [
+        _send_sltp_update(
+            client,
+            row,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            dry_run=dry_run,
         )
-    return results
+        for row in positions.to_dict("records")
+    ]
 
 
 def fetch_latest_closed_rates_indexed(

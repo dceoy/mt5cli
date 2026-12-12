@@ -702,6 +702,17 @@ _EXECUTION_RESULT_COLUMNS: list[str] = [
 ]
 
 
+# Identifier columns are rebuilt from the receipts as nullable integers, so a
+# missing value in one row cannot push large tickets in other rows through float64.
+_EXECUTION_RESULT_INT_COLUMNS: tuple[str, ...] = (
+    "order_ticket",
+    "deal_ticket",
+    "position_id",
+    "magic",
+    "retcode",
+)
+
+
 def _execution_results_to_df(results: list[OrderExecutionResult]) -> pd.DataFrame:
     if not results:
         return pd.DataFrame(columns=_EXECUTION_RESULT_COLUMNS)
@@ -713,7 +724,13 @@ def _execution_results_to_df(results: list[OrderExecutionResult]) -> pd.DataFram
         }
         for result in results
     ]
-    return pd.DataFrame(rows)
+    frame = pd.DataFrame(rows)
+    for column in _EXECUTION_RESULT_INT_COLUMNS:
+        frame[column] = pd.array(
+            [getattr(result, column) for result in results],
+            dtype="Int64",
+        )
+    return frame
 
 
 @app.command(rich_help_panel="Execution")
@@ -997,7 +1014,8 @@ def publish_dashboard_command(
     The global ``--output`` is the manifest path (for example
     ``dist/data/manifest.json``); ``trades``, ``daily_pnl``,
     ``strategy_stats``, ``equity`` and ``account_snapshots`` Parquet files are
-    written beside it. Requires the ``parquet`` extra.
+    written beside it under generation-specific names that the manifest lists.
+    Requires the ``parquet`` extra.
 
     Raises:
         typer.BadParameter: If the source database is invalid, the manifest path
