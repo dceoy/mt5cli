@@ -2185,14 +2185,14 @@ def calculate_positions_margin(
     if frame.empty:
         return 0.0
     grouped_volumes: dict[tuple[str, OrderSide], float] = {}
-    for _, row in frame.iterrows():
-        symbol = row.get("symbol")
+    for row in frame.itertuples(index=False):
+        symbol = getattr(row, "symbol", None)
         if not isinstance(symbol, str) or not symbol:
             continue
-        volume = row.get("volume")
+        volume = getattr(row, "volume", None)
         if not _is_positive_finite_number(volume):
             continue
-        order_side = _order_side_from_position_type(client, row.get("type"))
+        order_side = _order_side_from_position_type(client, getattr(row, "type", None))
         if order_side is None:
             continue
         key = (symbol, order_side)
