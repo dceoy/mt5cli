@@ -20,20 +20,50 @@ manifest = publish_dashboard("history.db", "dist/data")
 ```
 
 Publication never connects to MetaTrader 5 and never modifies the source
-database (analytics views are created as connection-local TEMP views). It
-requires the `parquet` extra (`pip install "mt5cli[parquet]"`).
+database (analytics views are created as connection-local TEMP views). All
+datasets are read inside one SQLite read transaction, so a concurrent history
+writer cannot make them disagree. It requires the `parquet` extra
+(`pip install "mt5cli[parquet]"`).
 
-| File                        | Source view                                                                                           |
-| --------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `trades.parquet`            | `analytics_trades`                                                                                    |
-| `daily_pnl.parquet`         | `analytics_daily_pnl`                                                                                 |
-| `strategy_stats.parquet`    | `analytics_strategy_stats`                                                                            |
-| `equity.parquet`            | `analytics_equity`                                                                                    |
-| `account_snapshots.parquet` | `account_snapshots` joined to successful runs                                                         |
-| `manifest.json`             | `schema_version`, `generated_at`, `mt5cli_version`, and per dataset `name`, `file`, `rows`, `columns` |
+| Dataset (`name`)    | Source view                                   |
+| ------------------- | --------------------------------------------- |
+| `trades`            | `analytics_trades`                            |
+| `daily_pnl`         | `analytics_daily_pnl`                         |
+| `strategy_stats`    | `analytics_strategy_stats`                    |
+| `equity`            | `analytics_equity`                            |
+| `account_snapshots` | `account_snapshots` joined to successful runs |
+
+Each publication writes its datasets as new generation-specific files named
+`<name>.<generation>.parquet` (for example
+`trades.20261212T081500Z-1a2b3c4d.parquet`) and then atomically replaces the
+manifest (`manifest.json` by default). The manifest holds `schema_version`,
+`generated_at`, `mt5cli_version`, and per dataset `name`, `file`, `rows`,
+`columns`; readers must open the dataset `file` listed in the manifest rather
+than a fixed file name. A failed publication leaves the previous manifest and
+its files untouched. After a successful switch, generation files referenced
+by neither the new nor the previous manifest are removed, so readers holding
+the previous manifest can still finish. Fixed-name files (`trades.parquet` and
+so on) that a manifest from mt5cli 1.8.0 or earlier listed are removed right
+after the switch, so a reader that still opens a fixed name fails instead of
+reading stale data. If removing such a file fails (for example because a
+reader still holds it open), the retirement is recorded in
+`.mt5cli-pending-retirements.json` together with the file's identity (device,
+inode, size and modification time) and retried on the next publication, so
+stale data cannot persist indefinitely; a replacement file at the same name
+has a different identity and is kept. Retirements are resolved and recorded
+before the manifest switch, so a transient failure to read the previous
+manifest or the pending record, to stat a listed legacy file, or to store
+the pending record fails the publication with the previous manifest
+untouched instead of erasing the only record of a stale file; a pending
+retirement whose file cannot currently be stat-ed is likewise kept, because
+its identity is already recorded. Fixed-name files that no manifest
+listed, and other files in the directory, are left alone. Publications into the same directory are
+serialized with a lock file (`.mt5cli-publish-dashboard.lock`), so an
+overlapping publication cannot remove the files of a newer one. Use one
+manifest per output directory.
 
 Datasets whose source tables are missing are skipped and omitted from the
-manifest. The manifest is written last. `manifest_name` must be a plain file name (no `/`, `\\`, drive prefix or `..`) that is not the name of a dataset file; otherwise `ValueError` is raised before anything is written (the CLI reports it as a usage error).
+manifest. `manifest_name` must be a plain file name (no `/`, `\\`, drive prefix or `..`) that is not the name of a dataset or lock file; otherwise `ValueError` is raised before anything is written (the CLI reports it as a usage error). Publication also raises `ValueError` before writing when the manifest or a dataset file would resolve to the source database (including through relative paths, symlinks or hard links).
 
 ## Analytics views
 

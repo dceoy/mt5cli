@@ -14,6 +14,8 @@ from numpy import int64 as np_int64
 from pdmt5 import Mt5RuntimeError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pytest_mock import MockerFixture
 
 from mt5cli import trading
@@ -91,6 +93,19 @@ def _assert_close(actual: object, expected: float) -> None:
 
 def _request_from_result(result: OrderExecutionResult) -> dict[str, object]:
     return result.request
+
+
+def _linear_margin(per_lot: float) -> Callable[[int, str, float, float], float]:
+    def margin(_order_type: int, _symbol: str, volume: float, _price: float) -> float:
+        return per_lot * volume
+
+    return margin
+
+
+def _rounded_margin(
+    _order_type: int, _symbol: str, volume: float, _price: float
+) -> float:
+    return round(1.55 * volume, 2)
 
 
 _MISSING_RETCODE: object = (
@@ -1241,10 +1256,10 @@ class TestVolumeAndExecution:
     @pytest.mark.parametrize(
         ("volume_max", "margin_per_lot", "budget", "expected_volume"),
         [
-            (1.0, 25.0, 130.0, 0.5),
-            (0.3, 10.0, 100.0, 0.3),
-            (0.0, 10.0, 35.0, 0.3),
-            (1.0, 25.0, 10.0, 0.0),
+            (1.0, 250.0, 130.0, 0.5),
+            (0.3, 100.0, 100.0, 0.3),
+            (0.0, 100.0, 35.0, 0.3),
+            (1.0, 250.0, 10.0, 0.0),
         ],
         ids=[
             "rounds-down-to-step",
@@ -1268,12 +1283,64 @@ class TestVolumeAndExecution:
             "volume_step": 0.1,
         }
         client.symbol_info_tick_as_dict.return_value = {"ask": 100.0, "bid": 99.0}
-        client.order_calc_margin.return_value = margin_per_lot
+        client.order_calc_margin.side_effect = _linear_margin(margin_per_lot)
 
         _assert_close(
             calculate_volume_by_margin(client, "EURUSD", budget, "BUY"),
             expected_volume,
         )
+
+    @pytest.mark.parametrize(
+        ("volume_max", "budget", "expected_volume"),
+        [
+            (10.0, 1.55, 1.0),
+            (0.5, 1.55, 0.5),
+            (0.0, 1.55, 1.0),
+            (10.0, 100.0, 10.0),
+        ],
+        ids=[
+            "expands-past-rounded-up-estimate",
+            "expansion-stops-at-max-volume",
+            "expands-without-max-volume",
+            "expands-to-max-volume",
+        ],
+    )
+    def test_calculate_volume_by_margin_finds_max_when_min_cost_rounds_up(
+        self,
+        volume_max: float,
+        budget: float,
+        expected_volume: float,
+    ) -> None:
+        """Test a rounded-up minimum-lot margin does not cap the search (#247)."""
+        client = _mock_trade_client()
+        client.symbol_info_as_dict.return_value = {
+            "volume_min": 0.01,
+            "volume_max": volume_max,
+            "volume_step": 0.01,
+        }
+        client.symbol_info_tick_as_dict.return_value = {"ask": 101.0, "bid": 100.0}
+        client.order_calc_margin.side_effect = _rounded_margin
+
+        _assert_close(
+            calculate_volume_by_margin(client, "X", budget, "BUY"),
+            expected_volume,
+        )
+
+    def test_calculate_volume_by_margin_bounds_uncapped_expansion(self) -> None:
+        """Test an uncapped symbol with flat margin stops expanding after a bound."""
+        client = _mock_trade_client()
+        client.symbol_info_as_dict.return_value = {
+            "volume_min": 0.1,
+            "volume_max": 0.0,
+            "volume_step": 0.1,
+        }
+        client.symbol_info_tick_as_dict.return_value = {"ask": 100.0, "bid": 99.0}
+        client.order_calc_margin.return_value = 10.0
+
+        volume = calculate_volume_by_margin(client, "EURUSD", 35.0, "BUY")
+
+        assert volume > 0.3
+        assert client.order_calc_margin.call_count <= 40
 
     def test_calculate_volume_by_margin_never_returns_nonzero_below_volume_min(
         self,
@@ -1286,7 +1353,7 @@ class TestVolumeAndExecution:
             "volume_step": 0.1,
         }
         client.symbol_info_tick_as_dict.return_value = {"ask": 100.0, "bid": 99.0}
-        client.order_calc_margin.return_value = 10.0
+        client.order_calc_margin.side_effect = _linear_margin(100.0)
 
         volume = calculate_volume_by_margin(client, "EURUSD", 35.0, "BUY")
 
@@ -1333,21 +1400,21 @@ class TestVolumeAndExecution:
             calculate_volume_by_margin(client, "EURUSD", 100.0, "SELL")
 
     @pytest.mark.parametrize(
-        ("volume_max", "budget", "margin_values", "expected"),
+        ("volume_max", "budget", "margin_by_volume", "expected"),
         [
-            (1.0, 130.0, [25.0, 75.0, 100.0, 150.0], 0.4),
-            (0.5, 130.0, [10.0, 150.0, 150.0], 0.0),
+            (1.0, 130.0, [(0.1, 25.0), (0.3, 75.0), (0.4, 100.0)], 0.4),
+            (0.5, 130.0, [(0.1, 10.0)], 0.1),
         ],
-        ids=["steps-down-to-affordable-boundary", "all-steps-unaffordable"],
+        ids=["steps-down-to-affordable-boundary", "only-minimum-affordable"],
     )
     def test_calculate_volume_by_margin_binary_search_affordability_boundaries(
         self,
         volume_max: float,
         budget: float,
-        margin_values: list[float],
+        margin_by_volume: list[tuple[float, float]],
         expected: float,
     ) -> None:
-        """Binary search returns the largest affordable step or zero when none fit."""
+        """Binary search returns the largest step below an unaffordable jump."""
         client = _mock_trade_client()
         client.symbol_info_as_dict.return_value = {
             "volume_min": 0.1,
@@ -1355,7 +1422,14 @@ class TestVolumeAndExecution:
             "volume_step": 0.1,
         }
         client.symbol_info_tick_as_dict.return_value = {"ask": 100.0, "bid": 99.0}
-        client.order_calc_margin.side_effect = margin_values
+
+        def _margin(_ot: int, _sym: str, volume: float, _px: float) -> float:
+            return next(
+                (cost for limit, cost in margin_by_volume if volume <= limit + 1e-9),
+                150.0,
+            )
+
+        client.order_calc_margin.side_effect = _margin
 
         result = calculate_volume_by_margin(client, "EURUSD", budget, "BUY")
 
@@ -1412,7 +1486,7 @@ class TestVolumeAndExecution:
                 assert symbol == "EURUSD"
                 assert 0.1 <= volume <= 1.0
                 _assert_close(price, 100.0)
-                return 10.0
+                return 100.0 * volume
 
         result = calculate_margin_and_volume(
             cast("_Mt5ClientProtocol", ClientWithoutNative()),
@@ -3167,6 +3241,217 @@ class TestVolumeAndExecution:
         assert result[0].status == "filled"
         _assert_close(_request_from_result(result[0])["sl"], 1.188)
         client.order_send.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("first", "second", "expected_sl"),
+        [
+            pytest.param(
+                {"type": 0, "sl": 90.0},
+                {"type": 0, "sl": 98.0},
+                None,
+                id="buy-tightened",
+            ),
+            pytest.param(
+                {"type": 0, "sl": 90.0}, {"type": 0, "sl": 95.0}, None, id="buy-equal"
+            ),
+            pytest.param(
+                {"type": 1, "sl": 110.0},
+                {"type": 1, "sl": 102.0},
+                None,
+                id="sell-tightened",
+            ),
+            pytest.param(
+                {"type": 0, "sl": 90.0},
+                {"type": 1, "sl": 90.0},
+                None,
+                id="side-changed",
+            ),
+            pytest.param(
+                {"type": 0, "sl": 90.0},
+                {"type": 0, "sl": 92.0},
+                95.0,
+                id="buy-still-looser",
+            ),
+            pytest.param(
+                {"type": 1, "sl": 110.0},
+                {"type": 1, "sl": 108.0},
+                105.0,
+                id="sell-still-looser",
+            ),
+            pytest.param(
+                {"type": 0, "sl": 90.0},
+                {"type": 0, "sl": None},
+                95.0,
+                id="buy-sl-removed",
+            ),
+        ],
+    )
+    def test_update_trailing_stop_loss_rechecks_newest_position(
+        self,
+        first: dict[str, object],
+        second: dict[str, object],
+        expected_sl: float | None,
+    ) -> None:
+        """Test a stop tightened between position reads is never loosened (#245)."""
+        client = _mock_trade_client()
+        client.symbol_select.return_value = True
+        base = {"ticket": 7, "symbol": "X", "volume": 0.1, "tp": 110.0}
+        client.positions_get_as_df.side_effect = [
+            pd.DataFrame([{**base, **first}]),
+            pd.DataFrame([{**base, **second, "tp": 111.0}]),
+        ]
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+        client.order_send.return_value = {"retcode": 10009}
+
+        result = update_trailing_stop_loss_for_open_positions(
+            client,
+            symbol="X",
+            trailing_stop_ratio=0.05,
+        )
+
+        if expected_sl is None:
+            assert result == []
+            client.order_send.assert_not_called()
+            return
+        client.order_send.assert_called_once()
+        request = client.order_send.call_args.args[0]
+        assert request["position"] == 7
+        _assert_close(request["sl"], expected_sl)
+        _assert_close(request["tp"], 111.0)
+
+    def test_update_trailing_stop_loss_sends_each_ticket_once(self) -> None:
+        """Test duplicate rows in the second read do not send twice."""
+        client = _mock_trade_client()
+        client.symbol_select.return_value = True
+        row = {"ticket": 7, "symbol": "X", "type": 0, "volume": 0.1, "sl": 90.0}
+        client.positions_get_as_df.side_effect = [
+            pd.DataFrame([row]),
+            pd.DataFrame([row, row]),
+        ]
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+        client.order_send.return_value = {"retcode": 10009}
+
+        result = update_trailing_stop_loss_for_open_positions(
+            client,
+            symbol="X",
+            trailing_stop_ratio=0.05,
+        )
+
+        assert len(result) == 1
+        client.order_send.assert_called_once()
+
+    def test_update_trailing_stop_loss_rereads_each_ticket_before_send(
+        self,
+    ) -> None:
+        """Test a ticket changed during an earlier send is checked afresh."""
+        client = _mock_trade_client()
+        client.symbol_select.return_value = True
+        first = {"symbol": "X", "type": 0, "volume": 0.1, "tp": 110.0}
+        positions = {
+            7: {**first, "ticket": 7, "sl": 90.0},
+            8: {**first, "ticket": 8, "sl": 90.0},
+        }
+
+        def read_positions(**_: object) -> pd.DataFrame:
+            return pd.DataFrame(list(positions.values()))
+
+        def send(request: dict[str, object]) -> dict[str, int]:
+            if request["position"] == 7:
+                positions[8] = {**positions[8], "sl": 98.0, "tp": 115.0}
+            return {"retcode": 10009}
+
+        client.positions_get_as_df.side_effect = read_positions
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+        client.order_send.side_effect = send
+
+        result = update_trailing_stop_loss_for_open_positions(
+            client,
+            symbol="X",
+            trailing_stop_ratio=0.05,
+        )
+
+        assert len(result) == 1
+        client.order_send.assert_called_once()
+        assert client.order_send.call_args.args[0]["position"] == 7
+
+    def test_update_trailing_stop_loss_keeps_tp_changed_during_earlier_send(
+        self,
+    ) -> None:
+        """Test a later ticket's request carries the TP set during an earlier send."""
+        client = _mock_trade_client()
+        client.symbol_select.return_value = True
+        first = {"symbol": "X", "type": 0, "volume": 0.1, "tp": 110.0}
+        positions = {
+            7: {**first, "ticket": 7, "sl": 90.0},
+            8: {**first, "ticket": 8, "sl": 90.0},
+        }
+
+        def read_positions(**_: object) -> pd.DataFrame:
+            return pd.DataFrame(list(positions.values()))
+
+        def send(request: dict[str, object]) -> dict[str, int]:
+            if request["position"] == 7:
+                positions[8] = {**positions[8], "sl": 92.0, "tp": 115.0}
+            return {"retcode": 10009}
+
+        client.positions_get_as_df.side_effect = read_positions
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+        client.order_send.side_effect = send
+
+        update_trailing_stop_loss_for_open_positions(
+            client,
+            symbol="X",
+            trailing_stop_ratio=0.05,
+        )
+
+        second = client.order_send.call_args_list[1].args[0]
+        assert second["position"] == 8
+        _assert_close(second["sl"], 95.0)
+        _assert_close(second["tp"], 115.0)
+
+    def test_update_trailing_stop_loss_skips_ticket_closed_before_send(
+        self,
+    ) -> None:
+        """Test a candidate whose position is gone on re-read is not sent."""
+        client = _mock_trade_client()
+        row = {"ticket": 7, "symbol": "X", "type": 0, "volume": 0.1, "sl": 90.0}
+        client.positions_get_as_df.side_effect = [
+            pd.DataFrame([row]),
+            pd.DataFrame([{**row, "ticket": 9}]),
+        ]
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+
+        assert (
+            update_trailing_stop_loss_for_open_positions(
+                client,
+                symbol="X",
+                trailing_stop_ratio=0.05,
+            )
+            == []
+        )
+        client.order_send.assert_not_called()
+
+    def test_update_trailing_stop_loss_without_candidates_skips_second_read(
+        self,
+    ) -> None:
+        """Test no position is re-read when nothing needs a trailing update."""
+        client = _mock_trade_client()
+        client.positions_get_as_df.return_value = pd.DataFrame()
+
+        assert (
+            update_trailing_stop_loss_for_open_positions(
+                client,
+                symbol="X",
+                trailing_stop_ratio=0.05,
+            )
+            == []
+        )
+        client.positions_get_as_df.assert_called_once()
 
     def test_update_sltp_filters_and_dry_runs(self) -> None:
         """Test SL/TP updates filter positions and do not send in dry-run mode."""
