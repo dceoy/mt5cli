@@ -1736,9 +1736,9 @@ class TestPublishDashboardConsistency:
 
         monkeypatch.setattr(Path, "stat", failing_stat)
         publish_dashboard(path, out)
+        monkeypatch.undo()
         assert stale.exists()
         assert record.exists()
-        monkeypatch.undo()
 
         publish_dashboard(path, out)
         assert not stale.exists()
