@@ -51,11 +51,6 @@ PY
   [[ "${status}" -eq 0 ]]
 }
 
-@test "pass with \"mt5cli publish-dashboard --help\"" {
-  run uv run mt5cli --output "${BATS_TEST_TMPDIR}/manifest.json" publish-dashboard --help
-  [[ "${status}" -eq 0 ]]
-}
-
 @test "pass with \"mt5cli history-gaps\"" {
   seed_rate_database "${BATS_TEST_TMPDIR}/history.db"
   run uv run mt5cli \

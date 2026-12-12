@@ -17,7 +17,6 @@ from .client import MT5Client, build_config, mt5_session
 from .converters import ensure_trade_server_time
 from .history import collect_history as _collect_history
 from .history import open_existing_sqlite_database, report_rate_gaps
-from .observability import update_observability_with_config
 from .trading import OrderExecutionResult, close_open_positions
 from .utils import (
     Dataset,
@@ -996,110 +995,6 @@ def collect_history(
         with_views=with_views,
         config=export_ctx.config,
     )
-
-
-@app.command("publish-dashboard", rich_help_panel="Collection")
-def publish_dashboard_command(
-    ctx: typer.Context,
-    sqlite3_path: Annotated[
-        Path,
-        typer.Option(
-            "--sqlite3",
-            help="Source SQLite history database to publish from.",
-        ),
-    ],
-) -> None:
-    """Publish Parquet analytics datasets for static dashboards without MT5.
-
-    The global ``--output`` is the manifest path (for example
-    ``dist/data/manifest.json``); ``trades``, ``daily_pnl``,
-    ``strategy_stats``, ``equity`` and ``account_snapshots`` Parquet files are
-    written beside it under generation-specific names that the manifest lists.
-    Requires the ``parquet`` extra.
-
-    Raises:
-        typer.BadParameter: If the source database is invalid, the manifest path
-            is not JSON, or no dataset can be built.
-    """
-    from .analytics import publish_dashboard  # ruff: ignore[import-outside-top-level]
-
-    export_ctx = _get_export_context(ctx)
-    if export_ctx.output_format != "json":
-        msg = (
-            "publish-dashboard writes a JSON manifest."
-            " Use a .json extension or --format json."
-        )
-        raise typer.BadParameter(msg)
-    try:
-        manifest = publish_dashboard(
-            sqlite3_path,
-            export_ctx.output.parent,
-            manifest_name=export_ctx.output.name,
-        )
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--sqlite3") from exc
-    logger.info(
-        "Published %d datasets to %s",
-        len(manifest["datasets"]),
-        export_ctx.output.parent,
-    )
-
-
-@app.command(rich_help_panel="Collection")
-def snapshot(
-    ctx: typer.Context,
-    symbol: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--symbol",
-            "-s",
-            help="Symbol filter for positions/orders (repeat for multiple).",
-        ),
-    ] = None,
-    with_account: Annotated[
-        bool,
-        typer.Option("--with-account/--no-account", help="Snapshot account info."),
-    ] = True,
-    with_positions: Annotated[
-        bool,
-        typer.Option(
-            "--with-positions/--no-positions", help="Snapshot open positions."
-        ),
-    ] = True,
-    with_orders: Annotated[
-        bool,
-        typer.Option("--with-orders/--no-orders", help="Snapshot active orders."),
-    ] = True,
-    with_terminal: Annotated[
-        bool,
-        typer.Option("--with-terminal/--no-terminal", help="Snapshot terminal info."),
-    ] = True,
-) -> None:
-    """Snapshot current account, position, order, and terminal state into SQLite.
-
-    Appends a timestamped snapshot row for each data type. Never places
-    orders or modifies trading state.
-
-    Raises:
-        typer.BadParameter: If the output format is not SQLite3.
-    """
-    export_ctx = _get_export_context(ctx)
-    if export_ctx.output_format != "sqlite3":
-        msg = (
-            "snapshot requires SQLite3 output."
-            " Use a .db/.sqlite/.sqlite3 extension or --format sqlite3."
-        )
-        raise typer.BadParameter(msg)
-    update_observability_with_config(
-        output=export_ctx.output,
-        config=export_ctx.config,
-        symbols=list(symbol) if symbol else None,
-        include_account=with_account,
-        include_positions=with_positions,
-        include_orders=with_orders,
-        include_terminal=with_terminal,
-    )
-    logger.info("Snapshot written to %s", export_ctx.output)
 
 
 def main() -> None:

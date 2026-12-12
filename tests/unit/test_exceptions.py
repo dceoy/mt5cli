@@ -9,18 +9,8 @@ from mt5cli.exceptions import (
     Mt5CliError,
     Mt5ConnectionError,
     call_with_normalized_errors,
-    is_recoverable_mt5_error,
     normalize_mt5_exception,
 )
-
-
-@pytest.mark.parametrize(
-    "exc",
-    [Mt5RuntimeError("init failed"), Mt5ConnectionError("normalized failure")],
-)
-def test_is_recoverable_mt5_error(exc: Exception) -> None:
-    """Recoverable MT5 errors are classified consistently."""
-    assert is_recoverable_mt5_error(exc)
 
 
 @pytest.mark.parametrize(

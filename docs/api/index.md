@@ -12,14 +12,11 @@ responsibilities.
 | ----------------------------------------- | ------------------------------------------------------------------------------------ |
 | [Public API Contract](public-contract.md) | Stable downstream SDK exports, CLI boundary, and out-of-scope items                  |
 | [Client](client.md)                       | `MT5Client` / `mt5_session()` — the sole connection lifecycle and client abstraction |
-| [Market Data](marketdata.md)              | Stateless one-off market-data reads and multi-account rate collection                |
 | [Schemas](schemas.md)                     | Canonical DataFrame contracts and normalization helpers                              |
 | [Converters](converters.md)               | Symbol, timeframe, timezone, and date-range utilities                                |
 | [Exceptions](exceptions.md)               | Stable mt5cli exception types and MT5 error normalization                            |
 | [Trading](trading.md)                     | Trading-capable sessions and operational helpers                                     |
 | [History Collection (SQLite)](history.md) | SQLite schema, incremental writes, dedup, and rate views                             |
-| [Observability](observability.md)         | Account/position/order/terminal snapshot orchestration and SQLite snapshot tables    |
-| [Telemetry](telemetry.md)                 | OpenTelemetry metrics setup, meters, and emitted metric names                        |
 | [CLI](cli.md)                             | Typer commands that delegate to the Python API                                       |
 | [Utils](utils.md)                         | Generic parsing, conversion, and export helpers                                      |
 
@@ -30,9 +27,7 @@ flowchart TD
     App["Downstream application"] --> Client["MT5Client / mt5_session"]
     CLI["mt5cli CLI"] --> Client
     Client --> PDMT5["pdmt5.Mt5DataClient"]
-    MarketData["marketdata"] --> Client
     History["history"] --> Client
-    Observability["observability"] --> Client
     History --> Utils["utils export"]
 ```
 

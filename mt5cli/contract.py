@@ -67,37 +67,4 @@ class HistoryClient(Protocol):
         ...
 
 
-class ObservabilityClient(Protocol):
-    """Structural contract required by observability snapshot orchestration.
-
-    :class:`~mt5cli.client.MT5Client` satisfies this protocol.
-    """
-
-    def account_info(self) -> pd.DataFrame:
-        """Return account information."""
-        ...
-
-    def terminal_info(self) -> pd.DataFrame:
-        """Return terminal information."""
-        ...
-
-    def positions(
-        self,
-        symbol: str | None = None,
-        group: str | None = None,
-        ticket: int | None = None,
-    ) -> pd.DataFrame:
-        """Return open positions."""
-        ...
-
-    def orders(
-        self,
-        symbol: str | None = None,
-        group: str | None = None,
-        ticket: int | None = None,
-    ) -> pd.DataFrame:
-        """Return active orders."""
-        ...
-
-
-__all__ = ["HistoryClient", "ObservabilityClient"]
+__all__ = ["HistoryClient"]

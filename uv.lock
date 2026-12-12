@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <3.15"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -974,7 +974,7 @@ wheels = [
 
 [[package]]
 name = "mt5cli"
-version = "1.8.1"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "pandas" },
@@ -983,11 +983,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-otel = [
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-    { name = "opentelemetry-sdk" },
-]
 parquet = [
     { name = "pyarrow" },
 ]
@@ -997,8 +992,6 @@ dev = [
     { name = "mkdocs" },
     { name = "mkdocs-material" },
     { name = "mkdocstrings", extra = ["python"] },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-sdk" },
     { name = "pandas-stubs" },
     { name = "pyarrow" },
     { name = "pymdown-extensions", version = "12.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5'" },
@@ -1013,23 +1006,18 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.23.0" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.23.0" },
-    { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.23.0" },
     { name = "pandas", specifier = ">=2.2.2" },
     { name = "pdmt5", specifier = ">=1.2.6" },
     { name = "pyarrow", marker = "extra == 'parquet'", specifier = ">=19.0.0" },
     { name = "typer", specifier = ">=0.26.0" },
 ]
-provides-extras = ["parquet", "otel"]
+provides-extras = ["parquet"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "mkdocs", specifier = ">=1.6.1" },
     { name = "mkdocs-material", specifier = ">=9.7.6" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=1.0.7" },
-    { name = "opentelemetry-api", specifier = ">=1.23.0" },
-    { name = "opentelemetry-sdk", specifier = ">=1.23.0" },
     { name = "pandas-stubs", specifier = ">=2.2.3.250527" },
     { name = "pyarrow", specifier = ">=19.0.0" },
     { name = "pymdown-extensions", specifier = ">=10.21.2" },

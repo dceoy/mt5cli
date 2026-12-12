@@ -1062,8 +1062,8 @@ def mt5_session(
     """Open an MT5 terminal session and yield a connected :class:`MT5Client`.
 
     This is the sole public MT5 session factory. It is the only supported way
-    to obtain a connected :class:`MT5Client` for market data, history,
-    observability, and execution workflows.
+    to obtain a connected :class:`MT5Client` for market data, history, and
+    execution workflows.
 
     Args:
         config: MT5 connection configuration. Defaults to an empty config that

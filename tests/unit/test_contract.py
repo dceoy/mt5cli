@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from mt5cli.contract import HistoryClient, ObservabilityClient
+from mt5cli.contract import HistoryClient
 
 
 def test_protocols_are_defined() -> None:
-    """HistoryClient and ObservabilityClient are structural protocols."""
+    """HistoryClient is a structural protocol."""
     assert issubclass(HistoryClient, Protocol)
-    assert issubclass(ObservabilityClient, Protocol)
