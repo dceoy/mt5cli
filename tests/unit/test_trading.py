@@ -3342,6 +3342,100 @@ class TestVolumeAndExecution:
         assert len(result) == 1
         client.order_send.assert_called_once()
 
+    def test_update_trailing_stop_loss_rereads_each_ticket_before_send(
+        self,
+    ) -> None:
+        """Test a ticket changed during an earlier send is checked afresh."""
+        client = _mock_trade_client()
+        client.symbol_select.return_value = True
+        first = {"symbol": "X", "type": 0, "volume": 0.1, "tp": 110.0}
+        positions = {
+            7: {**first, "ticket": 7, "sl": 90.0},
+            8: {**first, "ticket": 8, "sl": 90.0},
+        }
+
+        def read_positions(**_: object) -> pd.DataFrame:
+            return pd.DataFrame(list(positions.values()))
+
+        def send(request: dict[str, object]) -> dict[str, int]:
+            if request["position"] == 7:
+                positions[8] = {**positions[8], "sl": 98.0, "tp": 115.0}
+            return {"retcode": 10009}
+
+        client.positions_get_as_df.side_effect = read_positions
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+        client.order_send.side_effect = send
+
+        result = update_trailing_stop_loss_for_open_positions(
+            client,
+            symbol="X",
+            trailing_stop_ratio=0.05,
+        )
+
+        assert len(result) == 1
+        client.order_send.assert_called_once()
+        assert client.order_send.call_args.args[0]["position"] == 7
+
+    def test_update_trailing_stop_loss_keeps_tp_changed_during_earlier_send(
+        self,
+    ) -> None:
+        """Test a later ticket's request carries the TP set during an earlier send."""
+        client = _mock_trade_client()
+        client.symbol_select.return_value = True
+        first = {"symbol": "X", "type": 0, "volume": 0.1, "tp": 110.0}
+        positions = {
+            7: {**first, "ticket": 7, "sl": 90.0},
+            8: {**first, "ticket": 8, "sl": 90.0},
+        }
+
+        def read_positions(**_: object) -> pd.DataFrame:
+            return pd.DataFrame(list(positions.values()))
+
+        def send(request: dict[str, object]) -> dict[str, int]:
+            if request["position"] == 7:
+                positions[8] = {**positions[8], "sl": 92.0, "tp": 115.0}
+            return {"retcode": 10009}
+
+        client.positions_get_as_df.side_effect = read_positions
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+        client.order_send.side_effect = send
+
+        update_trailing_stop_loss_for_open_positions(
+            client,
+            symbol="X",
+            trailing_stop_ratio=0.05,
+        )
+
+        second = client.order_send.call_args_list[1].args[0]
+        assert second["position"] == 8
+        _assert_close(second["sl"], 95.0)
+        _assert_close(second["tp"], 115.0)
+
+    def test_update_trailing_stop_loss_skips_ticket_closed_before_send(
+        self,
+    ) -> None:
+        """Test a candidate whose position is gone on re-read is not sent."""
+        client = _mock_trade_client()
+        row = {"ticket": 7, "symbol": "X", "type": 0, "volume": 0.1, "sl": 90.0}
+        client.positions_get_as_df.side_effect = [
+            pd.DataFrame([row]),
+            pd.DataFrame([{**row, "ticket": 9}]),
+        ]
+        client.symbol_info_tick_as_dict.return_value = {"bid": 100.0, "ask": 100.0}
+        client.symbol_info_as_dict.return_value = {"digits": 2, "visible": True}
+
+        assert (
+            update_trailing_stop_loss_for_open_positions(
+                client,
+                symbol="X",
+                trailing_stop_ratio=0.05,
+            )
+            == []
+        )
+        client.order_send.assert_not_called()
+
     def test_update_trailing_stop_loss_without_candidates_skips_second_read(
         self,
     ) -> None:

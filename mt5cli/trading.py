@@ -3085,11 +3085,14 @@ def update_trailing_stop_loss_for_open_positions(
 ) -> list[OrderExecutionResult]:
     """Update open positions whose trailing stop loss should move favorably.
 
-    Candidates are computed from one position read and rechecked against a
-    second read just before sending: a position whose side changed, or whose
-    stop loss already equals or beats the candidate (for example after a manual
-    or concurrent tightening), is skipped so a stop is never loosened. The
-    newest take profit is kept.
+    Candidates are computed from one position read. Each candidate ticket is
+    then read again just before its own request is built, so an earlier send
+    cannot leave it checked against stale data: a position whose side changed,
+    or whose stop loss already equals or beats the candidate (for example after
+    a manual or concurrent tightening), is skipped so a stop is never loosened,
+    and the newest take profit is kept. A change made after that last read but
+    before the broker accepts the update can still be overwritten; MT5 offers
+    no conditional SL/TP update to close that window.
 
     Returns:
         Normalized execution results for positions that need an SL update.
@@ -3102,19 +3105,17 @@ def update_trailing_stop_loss_for_open_positions(
     )
     if not candidates:
         return []
-    positions = _filter_positions(
-        get_positions_frame(client),
-        symbols=symbol,
-        tickets=list(candidates),
-        magic=magic,
-    )
     results: list[OrderExecutionResult] = []
-    for row in positions.to_dict("records"):
-        ticket = _position_ticket(row.get("ticket"))
-        candidate = None if ticket is None else candidates.pop(ticket, None)
-        if candidate is None:
+    for ticket, (position_type, stop_loss) in candidates.items():
+        positions = _filter_positions(
+            get_positions_frame(client),
+            symbols=symbol,
+            tickets=[ticket],
+            magic=magic,
+        )
+        if positions.empty:
             continue
-        position_type, stop_loss = candidate
+        row = positions.to_dict("records")[0]
         if row.get("type") != position_type or not _tightens_stop_loss(
             client,
             position_type=position_type,

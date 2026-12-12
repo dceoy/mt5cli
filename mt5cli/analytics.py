@@ -6,8 +6,10 @@ import json
 import logging
 import re
 import secrets
+import sys
 import tempfile
-from contextlib import closing, suppress
+import time
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -26,6 +28,8 @@ from .utils import export_dataframe
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Generator
+    from typing import BinaryIO
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +100,11 @@ _DATASET_NAMES: tuple[str, ...] = (
 _GENERATION_FILE_RE = re.compile(
     rf"^(?:{'|'.join(_DATASET_NAMES)})\.\d{{8}}T\d{{6}}Z-[0-9a-f]{{8}}\.parquet$",
 )
+# Fixed dataset file names written by releases before generation-specific files.
+_LEGACY_FILE_NAMES = frozenset(f"{dataset}.parquet" for dataset in _DATASET_NAMES)
+# Lock file serializing publications into one output directory.
+_PUBLISH_LOCK_NAME = ".mt5cli-publish-dashboard.lock"
+_LOCK_RETRY_SECONDS = 0.05
 _ACCOUNT_SNAPSHOTS_SQL = (
     'SELECT r."observed_at" AS "time", s.*'
     ' FROM "account_snapshots" s JOIN "snapshot_runs" r ON s."run_id" = r."run_id"'
@@ -375,10 +384,51 @@ def _validate_manifest_name(manifest_name: str) -> str:
     return manifest_name
 
 
+if sys.platform == "win32":  # pragma: no cover
+    import msvcrt
+
+    def _lock_file(handle: BinaryIO) -> None:
+        handle.seek(0)
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                time.sleep(_LOCK_RETRY_SECONDS)
+            else:
+                return
+
+    def _unlock_file(handle: BinaryIO) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:  # pragma: no cover
+    import fcntl
+
+    def _lock_file(handle: BinaryIO) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+    def _unlock_file(handle: BinaryIO) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _publication_lock(out_dir: Path) -> Generator[None]:
+    """Hold an exclusive lock on ``out_dir`` for one publication.
+
+    Yields:
+        None while the lock is held; the operating system releases it if the
+        process dies.
+    """
+    with (out_dir / _PUBLISH_LOCK_NAME).open("a+b") as handle:
+        _lock_file(handle)
+        try:
+            yield
+        finally:
+            _unlock_file(handle)
+
+
 def _is_dataset_file_name(name: str) -> bool:
-    return name in {f"{dataset}.parquet" for dataset in _DATASET_NAMES} or bool(
-        _GENERATION_FILE_RE.match(name),
-    )
+    return name in _LEGACY_FILE_NAMES or bool(_GENERATION_FILE_RE.match(name))
 
 
 def _is_same_file(path: Path, source: Path) -> bool:
@@ -427,18 +477,24 @@ def _manifest_files(path: Path) -> set[str] | None:
     return files
 
 
-def _prune_generations(out_dir: Path, keep: set[str], source: Path) -> None:
+def _prune_generations(
+    out_dir: Path,
+    keep: set[str],
+    retire: set[str],
+    source: Path,
+) -> None:
     """Remove dataset files that neither the new nor the previous manifest uses.
 
-    Generation files and the fixed ``<dataset>.parquet`` names of earlier
-    releases are pruned, so no stale fixed-name dataset outlives the previous
-    generation. Other files, and the source database, are never removed.
-    Removal failures are logged, not raised.
+    Generation files not in ``keep`` are pruned, and so are the fixed
+    ``<dataset>.parquet`` names in ``retire`` (those a manifest of an earlier
+    release listed). Other files, including fixed-name files no manifest
+    listed, and the source database, are never removed. Removal failures are
+    logged, not raised.
     """
     for path in out_dir.iterdir():
         if (
             path.name in keep
-            or not _is_dataset_file_name(path.name)
+            or not (_GENERATION_FILE_RE.match(path.name) or path.name in retire)
             or not path.is_file()
             or _is_same_file(path, source)
         ):
@@ -502,33 +558,42 @@ def publish_dashboard(
     (``<dataset>.<generation>.parquet``) and then atomically replaces the
     manifest, so readers that follow the manifest's ``file`` entries always see
     one complete publication. A failed publication leaves the previous manifest
-    and its files untouched. After the switch, dataset files (generation files
-    and the fixed ``<dataset>.parquet`` names of earlier releases) referenced
-    by neither the new nor the previous manifest are removed, so readers
-    holding the previous manifest can still finish.
+    and its files untouched. After the switch, generation files referenced by
+    neither the new nor the previous manifest are removed, so readers holding
+    the previous manifest can still finish. Fixed ``<dataset>.parquet`` files
+    listed by a manifest of an earlier release are removed right after the
+    switch, so a reader still opening fixed names fails instead of reading
+    stale data; fixed-name files that no manifest listed are left alone.
+    Publications into the same ``output_dir`` are serialized with a lock file
+    (``.mt5cli-publish-dashboard.lock``), so an overlapping publication cannot
+    remove the files of a newer one.
 
     Args:
         source: Path to the SQLite history database.
         output_dir: Directory receiving the Parquet files and manifest. Use one
             manifest per directory.
         manifest_name: File name (no directory components, and not the name of a
-            dataset file) of the manifest inside ``output_dir``.
+            dataset or lock file) of the manifest inside ``output_dir``.
 
     Returns:
         The manifest as a dictionary.
 
     Raises:
         ValueError: If the source database is invalid, ``manifest_name`` is not a
-            plain file name or collides with a dataset file, an output would
+            plain file name or collides with a dataset or lock file, an output would
             overwrite the source database, or no dataset can be built.
     """
     manifest_name = _validate_manifest_name(manifest_name)
-    if _is_dataset_file_name(manifest_name):
-        msg = f"Manifest name collides with dashboard dataset: {manifest_name}"
+    if _is_dataset_file_name(manifest_name) or manifest_name == _PUBLISH_LOCK_NAME:
+        msg = f"Manifest name collides with a dashboard file: {manifest_name}"
         raise ValueError(msg)
     source_path = Path(source)
     out_dir = Path(output_dir)
-    _reject_source_destinations(source_path, out_dir, [manifest_name])
+    _reject_source_destinations(
+        source_path,
+        out_dir,
+        [manifest_name, _PUBLISH_LOCK_NAME],
+    )
     conn, _ = open_existing_sqlite_database(source_path)
     with closing(conn):
         frames = _collect_dataset_frames(conn)
@@ -555,13 +620,20 @@ def publish_dashboard(
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out_dir / manifest_name
-    previous_files = _manifest_files(manifest_path)
-    _write_publication(out_dir, frames, files, manifest, manifest_path)
-    if previous_files is None:
-        logger.warning(
-            "Not pruning old dashboard files: %s was unreadable", manifest_path
-        )
-    else:
-        _prune_generations(out_dir, set(files.values()) | previous_files, source_path)
+    with _publication_lock(out_dir):
+        previous_files = _manifest_files(manifest_path)
+        _write_publication(out_dir, frames, files, manifest, manifest_path)
+        if previous_files is None:
+            logger.warning(
+                "Not pruning old dashboard files: %s was unreadable", manifest_path
+            )
+        else:
+            legacy_files = previous_files & _LEGACY_FILE_NAMES
+            _prune_generations(
+                out_dir,
+                set(files.values()) | (previous_files - legacy_files),
+                legacy_files,
+                source_path,
+            )
     logger.info("Published %d dashboard datasets to %s", len(frames), out_dir)
     return manifest

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -926,6 +927,7 @@ class TestPublishDashboard:
         assert len(generations) == 1
         assert sorted(p.name for p in out.iterdir()) == sorted([
             *_manifest_files(written),
+            ".mt5cli-publish-dashboard.lock",
             "manifest.json",
         ])
         assert "analytics_trades" not in {
@@ -1065,12 +1067,16 @@ class TestPublishDashboard:
 
     @pytest.mark.parametrize(
         "manifest_name",
-        ["trades.20240101T000000Z-0123abcd.parquet", "account_snapshots.parquet"],
+        [
+            "trades.20240101T000000Z-0123abcd.parquet",
+            "account_snapshots.parquet",
+            ".mt5cli-publish-dashboard.lock",
+        ],
     )
     def test_rejects_generation_and_absent_dataset_names(
         self, tmp_path: Path, manifest_name: str
     ) -> None:
-        """Any dataset-like file name is rejected as a manifest name."""
+        """Any dataset-like or lock file name is rejected as a manifest name."""
         path = _make_db(tmp_path / "history.db")
         with pytest.raises(ValueError, match="collides"):
             publish_dashboard(path, tmp_path / "out", manifest_name=manifest_name)
@@ -1439,10 +1445,8 @@ class TestPublishDashboardConsistency:
         assert {"notes", "manifest.json"} <= names
         assert (out / "equity.20000101T000000Z-ffffffff.parquet").is_dir()
 
-    def test_legacy_fixed_name_files_retire_after_one_generation(
-        self, tmp_path: Path
-    ) -> None:
-        """Fixed-name files of an older publication are kept once, then removed."""
+    def test_legacy_fixed_name_files_retire_after_switch(self, tmp_path: Path) -> None:
+        """Fixed-name files an older manifest listed go once it is replaced."""
         path = self._two_trade_db(tmp_path)
         out = tmp_path / "out"
         out.mkdir()
@@ -1458,13 +1462,64 @@ class TestPublishDashboardConsistency:
             }),
             encoding="utf-8",
         )
-        (out / "equity.parquet").write_bytes(b"unreferenced legacy")
-        publish_dashboard(path, out)
+        (out / "equity.parquet").write_bytes(b"unlisted")
+        manifest = publish_dashboard(path, out)
         names = {p.name for p in out.iterdir()}
-        assert set(legacy) <= names
-        assert "equity.parquet" not in names
+        assert not set(legacy) & names
+        assert (out / "equity.parquet").read_bytes() == b"unlisted"
+        assert _manifest_files(manifest) <= names
+
+    def test_first_publication_keeps_unlisted_fixed_name_files(
+        self, tmp_path: Path
+    ) -> None:
+        """Without a manifest, independently exported fixed names are kept."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        out.mkdir()
+        export = out / "account_snapshots.parquet"
+        export.write_bytes(b"independent export")
+        manifest = publish_dashboard(path, out)
         publish_dashboard(path, out)
-        assert not set(legacy) & {p.name for p in out.iterdir()}
+        assert "account_snapshots" not in {d["name"] for d in manifest["datasets"]}
+        assert export.read_bytes() == b"independent export"
+
+    def test_overlapping_publications_keep_the_newest_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A publication paused after its switch cannot prune a newer one."""
+        path = self._two_trade_db(tmp_path)
+        out = tmp_path / "out"
+        publish_dashboard(path, out)
+        real_prune = analytics_module._prune_generations  # pyright: ignore[reportPrivateUsage]
+        newer: list[dict[str, Any]] = []
+        newer_done = threading.Event()
+        paused = threading.Event()
+
+        threads: list[threading.Thread] = []
+
+        def publish_newer() -> None:
+            newer.append(publish_dashboard(path, out))
+            newer_done.set()
+
+        def pausing_prune(
+            out_dir: Path, keep: set[str], retire: set[str], source: Path
+        ) -> None:
+            if not paused.is_set():
+                paused.set()
+                thread = threading.Thread(target=publish_newer)
+                threads.append(thread)
+                thread.start()
+                newer_done.wait(timeout=0.5)
+            real_prune(out_dir, keep, retire, source)
+
+        monkeypatch.setattr(analytics_module, "_prune_generations", pausing_prune)
+        publish_dashboard(path, out)
+        for thread in threads:
+            thread.join(timeout=10.0)
+        assert newer_done.is_set()
+        current = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert current == newer[0]
+        assert _manifest_files(current) <= {p.name for p in out.iterdir()}
 
     @pytest.mark.parametrize(
         "previous",
