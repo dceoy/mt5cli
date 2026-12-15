@@ -368,32 +368,17 @@ def _validate_protective_prices(
     """
     if min_distance <= 0:
         return
-    if side == "long":
-        if stop_loss is not None and (entry - stop_loss) < min_distance:
+    direction = 1.0 if side == "long" else -1.0
+    for label, price, distance_sign in (
+        ("Stop loss", stop_loss, direction),
+        ("Take profit", take_profit, -direction),
+    ):
+        if price is not None and distance_sign * (entry - price) < min_distance:
             msg = (
-                f"Stop loss for {symbol!r} violates broker stop level "
+                f"{label} for {symbol!r} violates broker stop level "
                 f"(minimum distance {min_distance})."
             )
             raise Mt5OperationError(msg)
-        if take_profit is not None and (take_profit - entry) < min_distance:
-            msg = (
-                f"Take profit for {symbol!r} violates broker stop level "
-                f"(minimum distance {min_distance})."
-            )
-            raise Mt5OperationError(msg)
-        return
-    if stop_loss is not None and (stop_loss - entry) < min_distance:
-        msg = (
-            f"Stop loss for {symbol!r} violates broker stop level "
-            f"(minimum distance {min_distance})."
-        )
-        raise Mt5OperationError(msg)
-    if take_profit is not None and (entry - take_profit) < min_distance:
-        msg = (
-            f"Take profit for {symbol!r} violates broker stop level "
-            f"(minimum distance {min_distance})."
-        )
-        raise Mt5OperationError(msg)
 
 
 def ensure_symbol_selected(client: _Mt5ClientProtocol, symbol: str) -> None:
@@ -517,16 +502,23 @@ def _position_side_from_order_side(side: str) -> PositionSide:
     raise ValueError(msg)
 
 
-def _require_tick_price(price: float | None, symbol: str) -> float:
-    """Return a broker quote or raise the normalized missing-quote error.
+def _quote_price(client: _Mt5ClientProtocol, symbol: str, side: OrderSide) -> float:
+    """Return the current ask for buys or bid for sells.
 
     Raises:
         Mt5OperationError: If the quote is unavailable.
     """
+    price = extract_tick_price(
+        get_tick_snapshot(client, symbol), "ask" if side == "BUY" else "bid"
+    )
     if price is None:
         msg = f"Tick price is unavailable for {symbol!r}."
         raise Mt5OperationError(msg)
     return price
+
+
+def _order_type(mt5: Any, side: OrderSide) -> int:  # ruff: ignore[any-type]
+    return mt5.ORDER_TYPE_BUY if side == "BUY" else mt5.ORDER_TYPE_SELL
 
 
 def _snapshot_from_value(value: object, fields: tuple[str, ...]) -> dict[str, object]:
@@ -561,15 +553,8 @@ def _call_snapshot_method(client: _Mt5ClientProtocol, *names: str) -> object:
     raise AttributeError(msg)
 
 
-def _resolve_mt5_constant(
-    mt5: object,
-    prefix: str,
-    value: str,
-    allowed: frozenset[str],
-) -> int:
-    normalized = value.upper()
-    _ = allowed
-    name = f"{prefix}_{normalized}"
+def _resolve_mt5_constant(mt5: object, prefix: str, value: str) -> int:
+    name = f"{prefix}_{value.upper()}"
     try:
         return cast("int", getattr(mt5, name))
     except AttributeError as exc:
@@ -839,15 +824,8 @@ def _calculate_min_volume_if_affordable(
         msg = f"Invalid volume constraints for {symbol!r}."
         raise Mt5OperationError(msg)
     side = _normalize_order_side(order_side)
-    price = extract_tick_price(
-        get_tick_snapshot(client, symbol), "ask" if side == "BUY" else "bid"
-    )
-    if price is None:
-        msg = f"Tick price is unavailable for {symbol!r}."
-        raise Mt5OperationError(msg)
-    order_type = (
-        client.mt5.ORDER_TYPE_BUY if side == "BUY" else client.mt5.ORDER_TYPE_SELL
-    )
+    price = _quote_price(client, symbol, side)
+    order_type = _order_type(client.mt5, side)
     min_margin = float(client.order_calc_margin(order_type, symbol, volume_min, price))
     return round(volume_min, 10) if 0 < min_margin <= available_margin else 0.0
 
@@ -2142,14 +2120,8 @@ def estimate_order_margin(
         msg = "Volume must be a positive finite number to estimate order margin."
         raise Mt5OperationError(msg)
     side = _normalize_order_side(order_side)
-    tick = get_tick_snapshot(client, symbol)
-    price = extract_tick_price(tick, "ask" if side == "BUY" else "bid")
-    if price is None:
-        msg = f"Tick price is unavailable for {symbol!r}."
-        raise Mt5OperationError(msg)
-    order_type = (
-        client.mt5.ORDER_TYPE_BUY if side == "BUY" else client.mt5.ORDER_TYPE_SELL
-    )
+    price = _quote_price(client, symbol, side)
+    order_type = _order_type(client.mt5, side)
     raw_margin = client.order_calc_margin(order_type, symbol, volume, price)
     try:
         margin = float(raw_margin)
@@ -2540,15 +2512,8 @@ def calculate_volume_by_margin(
         msg = f"Invalid volume constraints for {symbol!r}."
         raise Mt5OperationError(msg)
     side = _normalize_order_side(order_side)
-    price = extract_tick_price(
-        get_tick_snapshot(client, symbol), "ask" if side == "BUY" else "bid"
-    )
-    if price is None:
-        msg = f"Tick price is unavailable for {symbol!r}."
-        raise Mt5OperationError(msg)
-    order_type = (
-        client.mt5.ORDER_TYPE_BUY if side == "BUY" else client.mt5.ORDER_TYPE_SELL
-    )
+    price = _quote_price(client, symbol, side)
+    order_type = _order_type(client.mt5, side)
     min_margin = float(client.order_calc_margin(order_type, symbol, volume_min, price))
     if min_margin <= 0 or min_margin > available_margin:
         return 0.0
@@ -2625,6 +2590,9 @@ def determine_order_limits(
 ) -> OrderLimits:
     """Derive entry and protective order prices from current market quotes.
 
+    Raises ``Mt5OperationError`` if required tick data is invalid or computed
+    SL/TP prices violate available ``trade_stops_level`` pre-validation.
+
     Args:
         client: Connected MT5 client instance.
         symbol: Symbol used for the quote lookup.
@@ -2638,22 +2606,13 @@ def determine_order_limits(
     Returns:
         Dictionary with ``entry``, ``stop_loss``, and ``take_profit`` keys.
         Omitted protective levels are returned as ``None``.
-
-    Raises:
-        Mt5OperationError: If required tick data is invalid or computed SL/TP
-            prices violate available ``trade_stops_level`` pre-validation.
     """
     stop_loss_ratio = stop_loss_limit_ratio or 0.0
     take_profit_ratio = take_profit_limit_ratio or 0.0
     _require_protective_ratio(stop_loss_ratio, "stop_loss_limit_ratio")
     _require_protective_ratio(take_profit_ratio, "take_profit_limit_ratio")
     normalized_side = _position_side_from_order_side(side)
-    tick = get_tick_snapshot(client, symbol)
-    entry_key = "ask" if normalized_side == "long" else "bid"
-    entry = extract_tick_price(tick, entry_key)
-    if entry is None:
-        msg = f"Tick price is unavailable for {symbol!r}."
-        raise Mt5OperationError(msg)
+    entry = _quote_price(client, symbol, "BUY" if normalized_side == "long" else "SELL")
     try:
         symbol_info = get_symbol_snapshot(client, symbol)
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -2708,24 +2667,10 @@ def _market_order_constants(
 ) -> dict[str, object]:
     return {
         "action": mt5.TRADE_ACTION_DEAL,
-        "type": mt5.ORDER_TYPE_BUY if side == "BUY" else mt5.ORDER_TYPE_SELL,
-        "type_filling": _resolve_mt5_constant(
-            mt5, "ORDER_FILLING", order_filling_mode, _ORDER_FILLING_MODES
-        ),
-        "type_time": _resolve_mt5_constant(
-            mt5, "ORDER_TIME", order_time_mode, _ORDER_TIME_MODES
-        ),
+        "type": _order_type(mt5, side),
+        "type_filling": _resolve_mt5_constant(mt5, "ORDER_FILLING", order_filling_mode),
+        "type_time": _resolve_mt5_constant(mt5, "ORDER_TIME", order_time_mode),
     }
-
-
-def _market_order_price(
-    client: _Mt5ClientProtocol,
-    symbol: str,
-    side: OrderSide,
-) -> float:
-    tick = get_tick_snapshot(client, symbol)
-    price = extract_tick_price(tick, "ask" if side == "BUY" else "bid")
-    return _require_tick_price(price, symbol)
 
 
 def _send_market_order_request(
@@ -2735,7 +2680,7 @@ def _send_market_order_request(
     side: OrderSide,
 ) -> Any:  # ruff: ignore[any-type]
     ensure_symbol_selected(client, symbol)
-    request["price"] = _market_order_price(client, symbol, side)
+    request["price"] = _quote_price(client, symbol, side)
     return client.order_send(request)
 
 
@@ -2805,7 +2750,7 @@ def place_market_order(  # ruff: ignore[complex-structure, too-many-arguments]
             _market_order_constants(mt5, side, order_filling_mode, order_time_mode),
         )
         if dry_run:
-            request["price"] = _market_order_price(client, symbol, side)
+            request["price"] = _quote_price(client, symbol, side)
             return _execution_receipt(
                 mt5=mt5,
                 symbol=symbol,
@@ -2959,10 +2904,6 @@ def _position_ticket(value: object) -> int | None:
     return ticket if ticket is not None and ticket > 0 else None
 
 
-def _current_stop_loss(value: object) -> float | None:
-    return _optional_price(value)
-
-
 def _tightens_stop_loss(
     client: _Mt5ClientProtocol,
     *,
@@ -3063,7 +3004,7 @@ def _trailing_stop_candidates(
         next_sl = _trailing_stop_loss(
             client,
             position_type=position_type,
-            current_sl=_current_stop_loss(row.get("sl")),
+            current_sl=_optional_price(row.get("sl")),
             bid=bid,
             ask=ask,
             digits=digits,
@@ -3119,7 +3060,7 @@ def update_trailing_stop_loss_for_open_positions(
         if row.get("type") != position_type or not _tightens_stop_loss(
             client,
             position_type=position_type,
-            current_sl=_current_stop_loss(row.get("sl")),
+            current_sl=_optional_price(row.get("sl")),
             candidate_sl=stop_loss,
         ):
             continue

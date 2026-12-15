@@ -295,7 +295,7 @@ notice:
 
 | Module                   | Examples                                                                  |
 | ------------------------ | ------------------------------------------------------------------------- |
-| `mt5cli.client`          | `_connected_client`, `_run_with_client`, private coercion helpers         |
+| `mt5cli.client`          | `_connected_client`, `_open_client`, private coercion helpers             |
 | `mt5cli.history`         | `write_*_dataset`, `deduplicate_history_tables`, `parse_sqlite_timestamp` |
 | `mt5cli.cli`             | Typer command handlers and Click parameter types                          |
 | Leading-underscore names | Any `_`-prefixed function or method                                       |

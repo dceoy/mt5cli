@@ -43,7 +43,6 @@ from mt5cli.history import (
     filter_incremental_history_deals_frame,
     filter_trade_history_frame,
     get_history_deals_account_event_start_datetime,
-    get_incremental_start_datetime,
     get_table_columns,
     load_incremental_start_datetimes,
     load_rate_data,
@@ -54,12 +53,10 @@ from mt5cli.history import (
     report_rate_gaps,
     resolve_granularity_name,
     resolve_history_datasets,
-    resolve_history_tick_flags,
     resolve_history_timeframes,
     update_history,
     update_history_with_config,
     write_collected_datasets,
-    write_history_dataset,
     write_rates_dataset,
     write_streamed_frame,
     write_symbols_dataset,
@@ -108,6 +105,24 @@ _DEALS_FIXTURE: dict[str, list[object]] = {
     ],
     "profit": [0.0, 0.0, 10.0, 5.0, 0.0, 8.0, 0.0, 0.0, -1.0, 0.0, 3.0, 0.0, -2.0, 7.0],
 }
+
+
+def _incremental_start(
+    conn: sqlite3.Connection,
+    dataset: Dataset,
+    *,
+    symbol: str,
+    timeframe: int | None,
+    fallback_start: datetime,
+) -> datetime:
+    starts = load_incremental_start_datetimes(
+        conn,
+        dataset,
+        symbols=[symbol],
+        timeframes=[timeframe] if timeframe is not None else None,
+        fallback_start=fallback_start,
+    )
+    return starts[symbol, timeframe]
 
 
 def _build_history_client(mocker: MockerFixture) -> MagicMock:
@@ -404,19 +419,6 @@ class TestResolveHistorySettings:
         assert resolve_history_timeframes(["M1", "1", "H1"]) == [1, TIMEFRAME_MAP["H1"]]
 
     @pytest.mark.parametrize(
-        ("flags", "expected"),
-        [("ALL", -1), (2, 2)],
-        ids=["named-all", "numeric"],
-    )
-    def test_resolve_history_tick_flags(
-        self,
-        flags: str | int,
-        expected: int,
-    ) -> None:
-        """Test tick flag resolution accepts named and numeric flags."""
-        assert resolve_history_tick_flags(flags) == expected
-
-    @pytest.mark.parametrize(
         ("timeframe", "expected"),
         [(999, "999"), (1, "M1")],
         ids=["unknown-integer-fallback", "known-m1"],
@@ -555,14 +557,14 @@ class TestIncrementalStart:
                     ("GBPUSD", 1, "2024-01-04T00:00:00", 1.2),
                 ],
             )
-            assert get_incremental_start_datetime(
+            assert _incremental_start(
                 conn,
                 Dataset.rates,
                 symbol="EURUSD",
                 timeframe=1,
                 fallback_start=fallback,
             ) == datetime(2024, 1, 2, tzinfo=UTC).replace(tzinfo=None)
-            assert get_incremental_start_datetime(
+            assert _incremental_start(
                 conn,
                 Dataset.rates,
                 symbol="EURUSD",
@@ -1567,19 +1569,14 @@ def _approx_row(row: tuple[object, ...]) -> tuple[object, ...]:
 class TestFilterTradeHistoryFrame:
     """Tests for filter_trade_history_frame."""
 
-    def test_includes_account_events_when_requested(self) -> None:
-        """Test account events are kept alongside selected symbols."""
+    def test_keeps_only_selected_symbols(self) -> None:
+        """Test rows for other symbols and account events are dropped."""
         frame = pd.DataFrame({
             "symbol": ["EURUSD", None, "OTHER"],
             "type": [0, 2, 0],
         })
-        filtered = filter_trade_history_frame(
-            frame,
-            ["EURUSD"],
-            include_account_events=True,
-        )
-        assert filtered["symbol"].tolist()[0] == "EURUSD"
-        assert pd.isna(filtered["symbol"].tolist()[1])
+        filtered = filter_trade_history_frame(frame, ["EURUSD"])
+        assert filtered["symbol"].tolist() == ["EURUSD"]
 
 
 class TestIncrementalHistoryDealsHelpers:
@@ -1643,6 +1640,21 @@ class TestIncrementalHistoryDealsHelpers:
                 )
                 == expected
             )
+
+    def test_filter_incremental_deals_without_type_uses_empty_symbol(self) -> None:
+        """Test empty-symbol rows count as account events when ``type`` is absent."""
+        start = datetime(2024, 1, 2, tzinfo=UTC).replace(tzinfo=None)
+        frame = pd.DataFrame({
+            "symbol": ["", "EURUSD", "OTHER"],
+            "time": ["2024-01-03T00:00:00"] * 3,
+        })
+        filtered = filter_incremental_history_deals_frame(
+            frame,
+            ["EURUSD"],
+            {"EURUSD": start},
+            start,
+        )
+        assert filtered["symbol"].tolist() == ["", "EURUSD"]
 
     def test_filter_incremental_history_deals_frame(self) -> None:
         """Test incremental deal filtering applies per-symbol and account starts."""
@@ -1842,7 +1854,7 @@ class TestIncrementalIntegration:
             ).fetchone()
             assert symbols_row == ("EURUSD", "2024-01-02T00:00:00", 0.00001, 5)
             assert (
-                get_incremental_start_datetime(
+                _incremental_start(
                     conn,
                     Dataset.ticks,
                     symbol="EURUSD",
@@ -1859,21 +1871,8 @@ class TestIncrementalIntegration:
         filtered = filter_trade_history_frame(
             pd.DataFrame({"ticket": [1]}),
             ["EURUSD"],
-            include_account_events=False,
         )
         assert len(filtered) == 1
-        account_filtered = filter_trade_history_frame(
-            pd.DataFrame({"symbol": ["", "EURUSD"], "type": [2, 0]}),
-            ["EURUSD"],
-            include_account_events=True,
-        )
-        assert len(account_filtered) == 2
-        no_type_filtered = filter_trade_history_frame(
-            pd.DataFrame({"symbol": ["", "EURUSD"]}),
-            ["EURUSD"],
-            include_account_events=True,
-        )
-        assert len(no_type_filtered) == 2
 
     def test_get_incremental_start_without_symbol_column(
         self,
@@ -1888,7 +1887,7 @@ class TestIncrementalIntegration:
                 "INSERT INTO ticks(time) VALUES (?)",
                 ("2024-01-02T00:00:00",),
             )
-            assert get_incremental_start_datetime(
+            assert _incremental_start(
                 conn,
                 Dataset.ticks,
                 symbol="EURUSD",
@@ -2137,54 +2136,10 @@ class TestIncrementalIntegration:
             )
         assert written_columns == {Dataset.rates: {"time"}}
 
-    @pytest.mark.parametrize("flags", ["BAD", 7])
-    def test_resolve_history_tick_flags_invalid(self, flags: str | int) -> None:
-        """Test invalid tick flags raise ValueError."""
-        with pytest.raises(ValueError, match="Invalid tick flags"):
-            resolve_history_tick_flags(flags)
-
     def test_resolve_history_timeframes_invalid(self) -> None:
         """Test invalid timeframes raise ValueError."""
         with pytest.raises(ValueError, match="Invalid timeframe"):
             resolve_history_timeframes(["BAD"])
-
-
-class TestIncrementalHistoryDeals:
-    """Tests for incremental history_deals account-event handling."""
-
-    def test_write_history_dataset_fetches_account_events_once(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        """Test write_history_dataset account-event path fetches once."""
-        client = MagicMock()
-        client.history_deals.return_value = pd.DataFrame({
-            "ticket": [1, 2],
-            "symbol": ["EURUSD", ""],
-            "time": [1, 2],
-            "type": [0, 2],
-            "entry": [0, 0],
-        })
-        start = datetime(2024, 1, 1, tzinfo=UTC).replace(tzinfo=None)
-        end = datetime(2024, 1, 2, tzinfo=UTC).replace(tzinfo=None)
-        written_columns: dict[Dataset, set[str]] = {}
-        with sqlite3.connect(tmp_path / "history-dataset-account.db") as conn:
-            assert write_history_dataset(
-                conn,
-                client.history_deals,
-                Dataset.history_deals,
-                ["EURUSD"],
-                start,
-                end,
-                IfExists.APPEND,
-                written_columns,
-                include_account_events=True,
-            )
-            rows = conn.execute(
-                "SELECT ticket, symbol, type FROM history_deals ORDER BY ticket",
-            ).fetchall()
-        client.history_deals.assert_called_once()
-        assert rows == [(1, "EURUSD", 0), (2, "", 2)]
 
 
 class TestWriteHelpers:
@@ -3610,13 +3565,10 @@ def test_incremental_cursor_rejects_aware_persisted_timestamp() -> None:
             )
 
 
-def test_timeframe_interval_and_canonical_table_resolution() -> None:
-    """Canonical helpers cover known, unknown, and invalid metadata."""
+def test_timeframe_interval_seconds() -> None:
+    """Known timeframes map to bar seconds; unknown ones to None."""
     assert history.timeframe_interval_seconds(1) == 60
     assert history.timeframe_interval_seconds(999_999) is None
-    assert history.resolve_rate_table_name("EURUSD", "M1") == "rates"
-    with pytest.raises(ValueError, match="symbol must not be empty"):
-        history.resolve_rate_table_name(" ", "M1")
 
 
 def test_report_rate_gaps_rejects_unknown_timeframe() -> None:
