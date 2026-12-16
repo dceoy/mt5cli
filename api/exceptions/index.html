@@ -440,7 +440,11 @@
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>mt5cli/exceptions.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-59">59</a></span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-55">55</a></span>
+<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-56">56</a></span>
+<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-57">57</a></span>
+<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-58">58</a></span>
+<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-59">59</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-60">60</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-61">61</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-62">62</a></span>
@@ -449,24 +453,20 @@
 <span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-65">65</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-66">66</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-67">67</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-68">68</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-69">69</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-70">70</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-71">71</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-72">72</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-59" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-59"></a><span class="k">def</span><span class="w"> </span><span class="nf">call_with_normalized_errors</span><span class="p">(</span><span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[],</span> <span class="n">T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">T</span><span class="p">:</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-60" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-60"></a><span class="w">    </span><span class="sd">"""Run ``fn`` and map recoverable MT5 errors to mt5cli types.</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-61" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-61"></a>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-62" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-62"></a><span class="sd">    Args:</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-63" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-63"></a><span class="sd">        fn: Callable performing MT5 work.</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-64" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-64"></a>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-65" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-65"></a><span class="sd">    Returns:</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-66" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-66"></a><span class="sd">        Value returned by ``fn``.</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-67" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-67"></a><span class="sd">    """</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-68" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-68"></a>    <span class="k">try</span><span class="p">:</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-69" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-69"></a>        <span class="k">return</span> <span class="n">fn</span><span class="p">()</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-70" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-70"></a>    <span class="k">except</span> <span class="n">_NORMALIZABLE_MT5_ERRORS</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-71" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-71"></a>        <span class="n">normalized</span> <span class="o">=</span> <span class="n">normalize_mt5_exception</span><span class="p">(</span><span class="n">exc</span><span class="p">)</span>
-<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-72" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-72"></a>        <span class="k">raise</span> <span class="n">normalized</span> <span class="kn">from</span><span class="w"> </span><span class="nn">exc</span>
+<span class="normal"><a href="#mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-68">68</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-55" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-55"></a><span class="k">def</span><span class="w"> </span><span class="nf">call_with_normalized_errors</span><span class="p">(</span><span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[],</span> <span class="n">T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">T</span><span class="p">:</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-56" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-56"></a><span class="w">    </span><span class="sd">"""Run ``fn`` and map recoverable MT5 errors to mt5cli types.</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-57" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-57"></a>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-58" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-58"></a><span class="sd">    Args:</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-59" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-59"></a><span class="sd">        fn: Callable performing MT5 work.</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-60" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-60"></a>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-61" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-61"></a><span class="sd">    Returns:</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-62" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-62"></a><span class="sd">        Value returned by ``fn``.</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-63" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-63"></a><span class="sd">    """</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-64" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-64"></a>    <span class="k">try</span><span class="p">:</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-65" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-65"></a>        <span class="k">return</span> <span class="n">fn</span><span class="p">()</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-66" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-66"></a>    <span class="k">except</span> <span class="n">Mt5RuntimeError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-67" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-67"></a>        <span class="n">normalized</span> <span class="o">=</span> <span class="n">normalize_mt5_exception</span><span class="p">(</span><span class="n">exc</span><span class="p">)</span>
+<a id="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-68" name="mt5cli.exceptions.call_with_normalized_errors--source--__codelineno-0-68"></a>        <span class="k">raise</span> <span class="n">normalized</span> <span class="kn">from</span><span class="w"> </span><span class="nn">exc</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -557,7 +557,9 @@
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>mt5cli/exceptions.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-42">42</a></span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-40">40</a></span>
+<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-41">41</a></span>
+<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-42">42</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-43">43</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-44">44</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-45">45</a></span>
@@ -567,25 +569,19 @@
 <span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-49">49</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-50">50</a></span>
 <span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-51">51</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-52">52</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-53">53</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-54">54</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-55">55</a></span>
-<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-56">56</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-42" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-42"></a><span class="k">def</span><span class="w"> </span><span class="nf">normalize_mt5_exception</span><span class="p">(</span><span class="n">exc</span><span class="p">:</span> <span class="ne">BaseException</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="ne">BaseException</span><span class="p">:</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-43" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-43"></a><span class="w">    </span><span class="sd">"""Map pdmt5/MT5 exceptions to stable mt5cli exception types.</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-44" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-44"></a>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-45" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-45"></a><span class="sd">    Args:</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-46" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-46"></a><span class="sd">        exc: Original exception from MT5 or pdmt5.</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-47" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-47"></a>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-48" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-48"></a><span class="sd">    Returns:</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-49" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-49"></a><span class="sd">        ``Mt5ConnectionError`` for runtime failures; unrelated exceptions are</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-50" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-50"></a><span class="sd">        returned unchanged.</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-51" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-51"></a><span class="sd">    """</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-52" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-52"></a>    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">exc</span><span class="p">,</span> <span class="n">Mt5RuntimeError</span><span class="p">):</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-53" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-53"></a>        <span class="k">return</span> <span class="n">Mt5ConnectionError</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">exc</span><span class="p">))</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-54" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-54"></a>    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">exc</span><span class="p">,</span> <span class="n">Mt5CliError</span><span class="p">):</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-55" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-55"></a>        <span class="k">return</span> <span class="n">exc</span>
-<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-56" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-56"></a>    <span class="k">return</span> <span class="n">exc</span>
+<span class="normal"><a href="#mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-52">52</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-40" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-40"></a><span class="k">def</span><span class="w"> </span><span class="nf">normalize_mt5_exception</span><span class="p">(</span><span class="n">exc</span><span class="p">:</span> <span class="ne">BaseException</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="ne">BaseException</span><span class="p">:</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-41" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-41"></a><span class="w">    </span><span class="sd">"""Map pdmt5/MT5 exceptions to stable mt5cli exception types.</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-42" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-42"></a>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-43" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-43"></a><span class="sd">    Args:</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-44" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-44"></a><span class="sd">        exc: Original exception from MT5 or pdmt5.</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-45" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-45"></a>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-46" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-46"></a><span class="sd">    Returns:</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-47" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-47"></a><span class="sd">        ``Mt5ConnectionError`` for runtime failures; unrelated exceptions are</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-48" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-48"></a><span class="sd">        returned unchanged.</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-49" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-49"></a><span class="sd">    """</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-50" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-50"></a>    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">exc</span><span class="p">,</span> <span class="n">Mt5RuntimeError</span><span class="p">):</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-51" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-51"></a>        <span class="k">return</span> <span class="n">Mt5ConnectionError</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">exc</span><span class="p">))</span>
+<a id="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-52" name="mt5cli.exceptions.normalize_mt5_exception--source--__codelineno-0-52"></a>    <span class="k">return</span> <span class="n">exc</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
