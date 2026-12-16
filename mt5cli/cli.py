@@ -8,7 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime  # ruff: ignore[typing-only-standard-library-import]
 from pathlib import Path  # ruff: ignore[typing-only-standard-library-import]
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar, cast
 
 import pandas as pd
 import typer
@@ -38,47 +38,29 @@ if TYPE_CHECKING:
     from .trading import OrderFillingMode
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
-def _parse_datetime_parameter(value: str) -> datetime:
-    """Parse an offset-free trade-server wall-clock CLI datetime.
+def _cli_parser(parse: Callable[[str], T]) -> Callable[[str], T]:
+    """Wrap ``parse`` so invalid values surface as ``typer.BadParameter``.
 
     Returns:
-        Parsed timezone-naive datetime.
-
-    Raises:
-        typer.BadParameter: If ``value`` is invalid or timezone-aware.
+        Parser suitable for ``typer.Option(parser=...)``.
     """
-    try:
-        return ensure_trade_server_time(value)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+
+    def parse_parameter(value: str) -> T:
+        try:
+            return parse(value)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
+    return parse_parameter
 
 
-def _parse_timeframe_parameter(value: str) -> int:
-    try:
-        return parse_timeframe(value)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-
-
-def _parse_tick_flags_parameter(value: str) -> int:
-    try:
-        return parse_tick_flags(value)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-
-
-def _parse_request_parameter(value: str) -> dict[str, Any]:
-    try:
-        return parse_request(value)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-
-
-# ---------------------------------------------------------------------------
-# Export context
-# ---------------------------------------------------------------------------
+_parse_datetime_parameter = _cli_parser(ensure_trade_server_time)
+_parse_timeframe_parameter = _cli_parser(parse_timeframe)
+_parse_tick_flags_parameter = _cli_parser(parse_tick_flags)
+_parse_request_parameter = _cli_parser(parse_request)
 
 
 @dataclass
@@ -90,10 +72,6 @@ class _ExportContext:
     table: str
     config: Mt5Config
 
-
-# ---------------------------------------------------------------------------
-# Typer application
-# ---------------------------------------------------------------------------
 
 app = typer.Typer(
     name="mt5cli",
@@ -250,11 +228,6 @@ def _callback(  # pyright: ignore[reportUnusedFunction]
         table=table,
         config=config,
     )
-
-
-# ---------------------------------------------------------------------------
-# Subcommands
-# ---------------------------------------------------------------------------
 
 
 @app.command(rich_help_panel="Data / Export")

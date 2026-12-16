@@ -3,8 +3,7 @@
 This module owns the MT5 connection lifecycle end to end: building
 ``Mt5Config``, initializing and logging in to the terminal, and shutting it
 down exactly once on exit. ``mt5_session()`` is the only public session
-factory; every other mt5cli module that needs a connection imports the
-private primitives defined here instead of duplicating lifecycle behavior.
+factory; other mt5cli modules obtain connections through it.
 """
 
 from __future__ import annotations
@@ -18,10 +17,14 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 import pandas as pd
-from pdmt5 import Mt5Config, Mt5DataClient, Mt5RuntimeError
+from pdmt5 import Mt5Config, Mt5DataClient
 
 from .converters import ensure_trade_server_time, recent_window
-from .exceptions import Mt5OperationError, normalize_mt5_exception
+from .exceptions import (
+    Mt5OperationError,
+    call_with_normalized_errors,
+    normalize_mt5_exception,
+)
 from .utils import coerce_login as _coerce_login
 from .utils import parse_tick_flags, parse_timeframe
 
@@ -155,14 +158,6 @@ def substitute_mapping_values(
     return _visit(data, None)
 
 
-def _coerce_timeframe(timeframe: int | str) -> int:
-    return parse_timeframe(timeframe)
-
-
-def _coerce_tick_flags(flags: int | str) -> int:
-    return parse_tick_flags(flags)
-
-
 def _plain_mt5_value(value: object) -> object:
     asdict = getattr(value, "_asdict", None)
     if callable(asdict):
@@ -179,10 +174,6 @@ def _plain_mt5_value(value: object) -> object:
     return value
 
 
-def _require_datetime(value: datetime | str) -> datetime:
-    return ensure_trade_server_time(value)
-
-
 def _coerce_datetime(value: datetime | str | None) -> datetime | None:
     if value is None:
         return value
@@ -193,18 +184,6 @@ def _require_positive(value: float, name: str) -> None:
     if value <= 0:
         msg = f"{name} must be positive."
         raise ValueError(msg)
-
-
-def _call_required_client_method(client: Mt5DataClient, name: str) -> object:
-    try:
-        method = getattr(client, name)
-    except AttributeError as exc:
-        msg = f"MT5 client is missing required method: {name}"
-        raise AttributeError(msg) from exc
-    if not callable(method):
-        msg = f"MT5 client attribute is not callable: {name}"
-        raise TypeError(msg)
-    return method()
 
 
 def _mt5_summary_export_value(value: object) -> object:
@@ -384,27 +363,11 @@ def _shutdown_client(client: Mt5DataClient, *, raise_on_error: bool) -> None:
         logger.warning("MT5 shutdown failed during cleanup", exc_info=True)
 
 
-@contextmanager
-def _connected_client(
-    config: Mt5Config,
-    *,
-    retry_count: int | None = None,
-) -> Generator[Mt5DataClient, None, None]:
-    """Initialize MT5, yield a connected client, and always shut down.
+def _open_client(config: Mt5Config, retry_count: int | None) -> Mt5DataClient:
+    """Create and initialize a pdmt5 client, shutting it down if that fails.
 
-    Private lifecycle primitive owned by this module. Other mt5cli modules
-    that need a raw connected session import this function rather than
-    duplicating lifecycle behavior; the raw ``Mt5DataClient`` it yields is
-    never returned from a public mt5cli API.
-
-    Args:
-        config: MT5 connection configuration.
-        retry_count: Number of MT5 initialization retries. Defaults to the
-            pdmt5 client default when omitted.
-
-    Yields:
-        Connected ``Mt5DataClient`` instance.
-
+    Returns:
+        Connected ``Mt5DataClient``; ``retry_count=None`` keeps the pdmt5 default.
     """
     client = (
         Mt5DataClient(config=config)
@@ -417,6 +380,23 @@ def _connected_client(
         _shutdown_client(client, raise_on_error=False)
         normalized = normalize_mt5_exception(exc)
         raise normalized from exc
+    return client
+
+
+@contextmanager
+def _connected_client(
+    config: Mt5Config,
+    *,
+    retry_count: int | None = None,
+) -> Generator[Mt5DataClient, None, None]:
+    """Initialize MT5, yield a connected client, and always shut down.
+
+    The raw ``Mt5DataClient`` it yields is never returned from a public API.
+
+    Yields:
+        Connected ``Mt5DataClient`` instance.
+    """
+    client = _open_client(config, retry_count)
     try:
         yield client
     except BaseException:
@@ -425,38 +405,17 @@ def _connected_client(
     _shutdown_client(client, raise_on_error=True)
 
 
-def _run_with_client(
-    config: Mt5Config,
-    fetch_fn: Callable[[Mt5DataClient], T],
-    *,
-    retry_count: int | None = None,
-) -> T:
-    """Connect, run ``fetch_fn``, and shut down safely.
+class MT5Client:
+    """The single public connected MT5 client.
 
-    Args:
-        config: MT5 connection configuration.
-        fetch_fn: Callable receiving a connected client.
-        retry_count: Number of MT5 initialization retries. Defaults to the
-            pdmt5 client default when omitted.
+    Provides data access, broker-facing calculations, and optional order
+    check/send helpers, with the same connection lifecycle as
+    :func:`mt5_session`. Use it as a context manager to hold one connection
+    across calls; otherwise each call connects and shuts down on its own.
 
-    Returns:
-        Value returned by ``fetch_fn``.
-
-    """
-    with _connected_client(config, retry_count=retry_count) as client:
-        try:
-            return fetch_fn(client)
-        except Mt5RuntimeError as exc:
-            normalized = normalize_mt5_exception(exc)
-            raise normalized from exc
-
-
-class _BaseMT5Client:
-    """Private implementation base for read-only MetaTrader 5 data access.
-
-    Not part of the public API. :class:`MT5Client` is the sole public client
-    contract; this base exists only to keep read-only data methods separate
-    from execution primitives within this module.
+    mt5cli intentionally exposes minimal execution primitives only. Trading
+    decisions, signals, strategies, backtests, and optimization remain the
+    responsibility of downstream applications.
     """
 
     def __init__(
@@ -470,7 +429,7 @@ class _BaseMT5Client:
         retry_count: int = 3,
         config: Mt5Config | None = None,
     ) -> None:
-        """Initialize the SDK client.
+        """Configure a client; use it as a context manager to connect.
 
         Args:
             path: Path to MetaTrader5 terminal EXE file.
@@ -507,15 +466,8 @@ class _BaseMT5Client:
         """
         if self._client is not None:
             return self
-        client = Mt5DataClient(config=self._config, retry_count=self._retry_count)
-        try:
-            client.initialize_and_login_mt5()
-        except Exception as exc:
-            _shutdown_client(client, raise_on_error=False)
-            normalized = normalize_mt5_exception(exc)
-            raise normalized from exc
-        self._client = client
-        self._owns_client = True  # only set when this method created the client
+        self._client = _open_client(self._config, self._retry_count)
+        self._owns_client = True
         return self
 
     def __exit__(
@@ -535,16 +487,17 @@ class _BaseMT5Client:
             self._client = None
             _shutdown_client(client, raise_on_error=exc is None)
 
-    def _fetch_value(self, fetch_fn: Callable[[Mt5DataClient], T]) -> T:
-        if self._client is not None:
-            try:
-                return fetch_fn(self._client)
-            except Mt5RuntimeError as exc:
-                raise normalize_mt5_exception(exc) from exc
-        return _run_with_client(self._config, fetch_fn, retry_count=self._retry_count)
+    def _fetch(self, fetch_fn: Callable[[Mt5DataClient], T]) -> T:
+        """Run ``fetch_fn`` on the persistent connection or a one-shot session.
 
-    def _fetch(self, fetch_fn: Callable[[Mt5DataClient], pd.DataFrame]) -> pd.DataFrame:
-        return self._fetch_value(fetch_fn)
+        Returns:
+            Value returned by ``fetch_fn``.
+        """
+        persistent = self._client
+        if persistent is not None:
+            return call_with_normalized_errors(lambda: fetch_fn(persistent))
+        with _connected_client(self._config, retry_count=self._retry_count) as client:
+            return call_with_normalized_errors(lambda: fetch_fn(client))
 
     def copy_rates_from(
         self,
@@ -554,8 +507,8 @@ class _BaseMT5Client:
         count: int,
     ) -> pd.DataFrame:
         """Return rates starting from a naive trade-server wall-clock date."""
-        tf = _coerce_timeframe(timeframe)
-        start = _require_datetime(date_from)
+        tf = parse_timeframe(timeframe)
+        start = ensure_trade_server_time(date_from)
         return self._fetch(
             lambda c: c.copy_rates_from_as_df(
                 symbol=symbol,
@@ -573,7 +526,7 @@ class _BaseMT5Client:
         count: int,
     ) -> pd.DataFrame:
         """Return rates starting from a bar position."""
-        tf = _coerce_timeframe(timeframe)
+        tf = parse_timeframe(timeframe)
         return self._fetch(
             lambda c: c.copy_rates_from_pos_as_df(
                 symbol=symbol,
@@ -617,8 +570,8 @@ class _BaseMT5Client:
         if not timeframes:
             msg = "At least one timeframe is required."
             raise ValueError(msg)
-        resolved_timeframes = [_coerce_timeframe(timeframe) for timeframe in timeframes]
-        return self._fetch_value(
+        resolved_timeframes = [parse_timeframe(timeframe) for timeframe in timeframes]
+        return self._fetch(
             lambda c: {
                 (symbol, timeframe): c.copy_rates_from_pos_as_df(
                     symbol=symbol,
@@ -639,9 +592,9 @@ class _BaseMT5Client:
         date_to: datetime | str,
     ) -> pd.DataFrame:
         """Return rates for a naive trade-server wall-clock date range."""
-        tf = _coerce_timeframe(timeframe)
-        start = _require_datetime(date_from)
-        end = _require_datetime(date_to)
+        tf = parse_timeframe(timeframe)
+        start = ensure_trade_server_time(date_from)
+        end = ensure_trade_server_time(date_to)
         return self._fetch(
             lambda c: c.copy_rates_range_as_df(
                 symbol=symbol,
@@ -659,8 +612,8 @@ class _BaseMT5Client:
         flags: int | str,
     ) -> pd.DataFrame:
         """Return ticks starting from a naive trade-server wall-clock date."""
-        start = _require_datetime(date_from)
-        tick_flags = _coerce_tick_flags(flags)
+        start = ensure_trade_server_time(date_from)
+        tick_flags = parse_tick_flags(flags)
         return self._fetch(
             lambda c: c.copy_ticks_from_as_df(
                 symbol=symbol,
@@ -678,9 +631,9 @@ class _BaseMT5Client:
         flags: int | str,
     ) -> pd.DataFrame:
         """Return ticks for a naive trade-server wall-clock date range."""
-        start = _require_datetime(date_from)
-        end = _require_datetime(date_to)
-        tick_flags = _coerce_tick_flags(flags)
+        start = ensure_trade_server_time(date_from)
+        end = ensure_trade_server_time(date_to)
+        tick_flags = parse_tick_flags(flags)
         return self._fetch(
             lambda c: c.copy_ticks_range_as_df(
                 symbol=symbol,
@@ -826,7 +779,7 @@ class _BaseMT5Client:
         Returns:
             Tick fields using the underlying pdmt5 conversion behavior.
         """
-        return self._fetch_value(
+        return self._fetch(
             lambda c: cast(
                 "dict[str, object]",
                 c.symbol_info_tick_as_dict(
@@ -866,7 +819,7 @@ class _BaseMT5Client:
             Tick DataFrame with MT5 tick columns such as ``time``, ``bid``,
             ``ask``, ``last``, and ``volume``.
         """
-        tick_flags = _coerce_tick_flags(flags)
+        tick_flags = parse_tick_flags(flags)
         end = _coerce_datetime(date_to)
         return self._fetch(
             lambda c: _fetch_recent_ticks(
@@ -896,21 +849,13 @@ class _BaseMT5Client:
 
         def _summary(client: Mt5DataClient) -> dict[str, object]:
             return {
-                "version": _plain_mt5_value(
-                    _call_required_client_method(client, "version"),
-                ),
-                "terminal_info": _plain_mt5_value(
-                    _call_required_client_method(client, "terminal_info"),
-                ),
-                "account_info": _plain_mt5_value(
-                    _call_required_client_method(client, "account_info"),
-                ),
-                "symbols_total": _plain_mt5_value(
-                    _call_required_client_method(client, "symbols_total"),
-                ),
+                "version": _plain_mt5_value(client.version()),
+                "terminal_info": _plain_mt5_value(client.terminal_info()),
+                "account_info": _plain_mt5_value(client.account_info()),
+                "symbols_total": _plain_mt5_value(client.symbols_total()),
             }
 
-        return self._fetch_value(_summary)
+        return self._fetch(_summary)
 
     def mt5_summary_as_df(self) -> pd.DataFrame:
         """Return an export-safe one-row terminal/account summary DataFrame."""
@@ -924,52 +869,6 @@ class _BaseMT5Client:
             ],
         )
 
-
-class MT5Client(_BaseMT5Client):
-    """The single public connected MT5 client.
-
-    Extends the read-only data access above with optional order check/send
-    helpers and exposes the same connection lifecycle as :func:`mt5_session`.
-
-    mt5cli intentionally exposes minimal execution primitives only. Trading
-    decisions, signals, strategies, backtests, and optimization remain the
-    responsibility of downstream applications.
-    """
-
-    def __init__(
-        self,
-        *,
-        path: str | None = None,
-        login: int | None = None,
-        password: str | None = None,
-        server: str | None = None,
-        timeout: int | None = None,
-        retry_count: int = 3,
-        config: Mt5Config | None = None,
-    ) -> None:
-        """Configure a client; use it as a context manager to connect."""
-        super().__init__(
-            path=path,
-            login=login,
-            password=password,
-            server=server,
-            timeout=timeout,
-            retry_count=retry_count,
-            config=config,
-        )
-
-    @classmethod
-    def _from_connected_client(cls, client: object) -> Self:
-        """Create a facade around an internally managed pdmt5 connection.
-
-        Returns:
-            Public facade that does not own the supplied connection.
-        """
-        instance = cls()
-        instance._client = cast("Any", client)
-        instance._owns_client = False
-        return instance
-
     @classmethod
     def from_connected_client(cls, client: object) -> Self:
         """Bind the public facade to an externally owned connection.
@@ -977,7 +876,10 @@ class MT5Client(_BaseMT5Client):
         Returns:
             Public facade that never initializes or shuts down ``client``.
         """
-        return cls._from_connected_client(client)
+        instance = cls()
+        instance._client = cast("Any", client)
+        instance._owns_client = False
+        return instance
 
     @property
     def mt5(self) -> Any:  # ruff: ignore[any-type]
@@ -985,7 +887,7 @@ class MT5Client(_BaseMT5Client):
 
         This intentionally exposes constants only, never the pdmt5 client.
         """
-        return self._fetch_value(lambda client: client.mt5)
+        return self._fetch(lambda client: client.mt5)
 
     def account_info_as_dict(self) -> dict[str, object]:
         """Return the current account snapshot as a plain mapping."""
@@ -1009,7 +911,7 @@ class MT5Client(_BaseMT5Client):
         Returns:
             Broker-calculated margin value.
         """
-        return self._fetch_value(
+        return self._fetch(
             lambda client: client.order_calc_margin(action, symbol, volume, price)
         )
 
@@ -1020,9 +922,7 @@ class MT5Client(_BaseMT5Client):
             Whether MT5 accepted the selection operation.
         """
         return bool(
-            self._fetch_value(
-                lambda client: client.symbol_select(symbol, enable=enable)
-            )
+            self._fetch(lambda client: client.symbol_select(symbol, enable=enable))
         )
 
     def order_check(self, request: dict[str, Any]) -> pd.DataFrame:
@@ -1079,6 +979,4 @@ def mt5_session(
         return
     mt5_config = config or build_config()
     with _connected_client(mt5_config) as raw_client:
-        yield MT5Client._from_connected_client(  # pyright: ignore[reportPrivateUsage]  # ruff: ignore[private-member-access]
-            raw_client
-        )
+        yield MT5Client.from_connected_client(raw_client)

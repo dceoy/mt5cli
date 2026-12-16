@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import pandas as pd
@@ -33,8 +34,6 @@ KNOWN_MT5_TIME_COLUMNS: Final[frozenset[str]] = frozenset({
     "time_done_msc",
     "time_msc",
 })
-
-_TIME_COLUMN_NAMES = KNOWN_MT5_TIME_COLUMNS
 
 
 class DataKind(StrEnum):
@@ -139,7 +138,7 @@ _OPTIONAL_TIME_COLUMNS_BY_KIND: dict[DataKind, frozenset[str]] = {
 }
 
 TIME_COLUMNS: dict[DataKind, frozenset[str]] = {
-    kind: (REQUIRED_COLUMNS[kind] & _TIME_COLUMN_NAMES)
+    kind: (REQUIRED_COLUMNS[kind] & KNOWN_MT5_TIME_COLUMNS)
     | _OPTIONAL_TIME_COLUMNS_BY_KIND.get(kind, frozenset())
     for kind in DataKind
 }
@@ -216,10 +215,7 @@ def _parse_mt5_time_value(value: object, *, unit: Literal["s", "ms"]) -> object:
     if pd.api.types.is_number(value):
         numeric_value = cast("float | int", value)
         return pd.to_datetime(numeric_value, unit=unit, errors="coerce")
-    return cast(
-        "pd.Timestamp",
-        pd.to_datetime(cast("Any", value), errors="coerce", format="mixed"),
-    )
+    return _parse_mixed_mt5_time_value(value)
 
 
 def _parse_mixed_mt5_time_value(value: object) -> pd.Timestamp:
@@ -258,11 +254,7 @@ def _coerce_mt5_time_column(series: pd.Series, column: str) -> pd.Series:
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_datetime(series, unit=unit, errors="coerce")
     if pd.api.types.is_object_dtype(series.dtype):
-
-        def parse_value(value: object) -> object:
-            return _parse_mt5_time_value(value, unit=unit)
-
-        parsed = series.map(parse_value)
+        parsed = series.map(partial(_parse_mt5_time_value, unit=unit))
         return _normalize_parsed_mt5_times(parsed)
     try:
         parsed = pd.to_datetime(series, errors="coerce", format="mixed")
@@ -291,7 +283,7 @@ def normalize_time_columns(frame: pd.DataFrame, kind: DataKind) -> pd.DataFrame:
     del kind
     normalized = frame.copy()
     for column in normalized.columns:
-        if column not in _TIME_COLUMN_NAMES:
+        if column not in KNOWN_MT5_TIME_COLUMNS:
             continue
         normalized[column] = _coerce_mt5_time_column(normalized[column], column)
     return normalized
@@ -359,7 +351,7 @@ def ensure_utc_columns(frame: pd.DataFrame, columns: Iterable[str]) -> pd.DataFr
     for column in columns:
         if column not in normalized.columns:
             continue
-        if column in _TIME_COLUMN_NAMES:
+        if column in KNOWN_MT5_TIME_COLUMNS:
             normalized[column] = _coerce_mt5_time_column(normalized[column], column)
         else:
             normalized[column] = pd.to_datetime(

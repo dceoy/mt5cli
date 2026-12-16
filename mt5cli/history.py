@@ -142,15 +142,6 @@ def resolve_history_timeframes(
     return resolved
 
 
-def resolve_history_tick_flags(flags: int | str) -> int:
-    """Resolve tick copy flags from an integer or name.
-
-    Returns:
-        Integer tick flag value.
-    """
-    return parse_tick_flags(flags)
-
-
 def resolve_granularity_name(timeframe: int) -> str:
     """Return a granularity name for a timeframe integer when known."""
     try:
@@ -196,22 +187,6 @@ def drop_forming_rate_bar(df_rate: pd.DataFrame) -> pd.DataFrame:
         preserved. The input frame is not modified.
     """
     return df_rate.iloc[:-1].copy()
-
-
-def resolve_rate_table_name(symbol: str, granularity: str) -> str:
-    """Return the canonical normalized SQLite rate table name.
-
-    Returns:
-        Canonical normalized rates table name.
-
-    Raises:
-        ValueError: If ``symbol`` or ``granularity`` is invalid.
-    """
-    parse_timeframe(granularity)
-    if not symbol.strip():
-        msg = "symbol must not be empty."
-        raise ValueError(msg)
-    return Dataset.rates.table_name
 
 
 SqliteConnOrPath = sqlite3.Connection | Path | str
@@ -627,8 +602,7 @@ def _parse_string_sqlite_timestamp(value: str) -> datetime | None:
     if pd.isna(parsed):
         logger.warning("Ignoring unparseable history timestamp: %s", value)
         return None
-    timestamp = parsed
-    result = timestamp.to_pydatetime()
+    result = parsed.to_pydatetime()
     if result.tzinfo is not None:
         return result.astimezone(UTC)
     return result
@@ -668,9 +642,8 @@ def _serialize_sqlite_timestamp(value: object) -> str | None:
     parsed = parse_sqlite_timestamp(value)
     if parsed is None:
         return None
-    normalized = parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed
-    timespec = "microseconds" if normalized.microsecond else "seconds"
-    return normalized.isoformat(timespec=timespec)
+    timespec = "microseconds" if parsed.microsecond else "seconds"
+    return parsed.isoformat(timespec=timespec)
 
 
 def _require_serialized_sqlite_timestamp(value: object) -> str:
@@ -946,26 +919,6 @@ def load_incremental_start_datetimes(
     return {(symbol, None): shared_start for symbol in symbols}
 
 
-def get_incremental_start_datetime(
-    conn: sqlite3.Connection,
-    dataset: Dataset,
-    *,
-    symbol: str,
-    timeframe: int | None,
-    fallback_start: datetime,
-) -> datetime:
-    """Return the next update start datetime from existing MAX(time)."""
-    timeframes = [timeframe] if timeframe is not None else None
-    starts = load_incremental_start_datetimes(
-        conn,
-        dataset,
-        symbols=[symbol],
-        timeframes=timeframes,
-        fallback_start=fallback_start,
-    )
-    return starts[symbol, timeframe]
-
-
 def _empty_dataset_log_level(dataset: Dataset) -> int:
     """Return the log level for a schema-less dataset result."""
     if dataset in _EXPECTED_EMPTY_HISTORY_DATASETS:
@@ -1010,11 +963,7 @@ def record_written_columns(
     frame: pd.DataFrame,
 ) -> None:
     """Remember columns for datasets written during collection."""
-    columns = set(frame.columns)
-    if dataset in written_columns:
-        written_columns[dataset].update(columns)
-    else:
-        written_columns[dataset] = columns
+    written_columns.setdefault(dataset, set()).update(frame.columns)
 
 
 def augment_written_columns_from_sqlite(
@@ -1025,12 +974,8 @@ def augment_written_columns_from_sqlite(
     """Add existing table columns to the written column map."""
     for dataset in datasets:
         columns = get_table_columns(conn, dataset.table_name)
-        if not columns:
-            continue
-        if dataset in written_columns:
-            written_columns[dataset].update(columns)
-        else:
-            written_columns[dataset] = columns
+        if columns:
+            written_columns.setdefault(dataset, set()).update(columns)
 
 
 def write_streamed_frame(
@@ -1285,21 +1230,15 @@ def filter_incremental_history_deals_frame(
 def filter_trade_history_frame(
     frame: pd.DataFrame,
     symbols: Sequence[str],
-    *,
-    include_account_events: bool,
 ) -> pd.DataFrame:
-    """Filter trade history rows to selected symbols and account events.
+    """Filter trade history rows to selected symbols.
 
     Returns:
-        Filtered history rows.
+        Filtered history rows, or ``frame`` unchanged without a symbol column.
     """
     if "symbol" not in frame.columns:
         return frame
-    symbol_mask = frame["symbol"].isin(symbols)
-    if not include_account_events:
-        return frame.loc[symbol_mask].copy()
-    account_event_mask = _history_deals_account_event_mask(frame)
-    return frame.loc[symbol_mask | account_event_mask].copy()
+    return frame.loc[frame["symbol"].isin(symbols)].copy()
 
 
 def create_cash_events_view(
@@ -1742,7 +1681,6 @@ def _fetch_history_dataset_frame(
     return filter_trade_history_frame(
         fetch(date_from=date_from, date_to=date_to, symbol=symbol),
         [symbol],
-        include_account_events=False,
     )
 
 
@@ -1755,30 +1693,14 @@ def write_history_dataset(
     date_to: datetime,
     if_exists: IfExists,
     written_columns: dict[Dataset, set[str]],
-    *,
-    include_account_events: bool = False,
 ) -> bool:
-    """Stream a history dataset into SQLite.
+    """Stream a symbol-scoped history dataset into SQLite.
 
     Returns:
         True if the target table was written.
     """
     date_from = ensure_trade_server_time(date_from)
     date_to = ensure_trade_server_time(date_to)
-    if include_account_events:
-        frame = filter_trade_history_frame(
-            fetch(date_from=date_from, date_to=date_to),
-            symbols,
-            include_account_events=True,
-        )
-        return write_streamed_frame(
-            conn,
-            frame,
-            dataset,
-            table_exists=False,
-            if_exists=if_exists,
-            written_columns=written_columns,
-        )
     return _stream_symbol_frames(
         conn,
         symbols,
@@ -1812,6 +1734,20 @@ class _CapturedDatasetGroup:
     dataset: Dataset
     frames: tuple[_CapturedFrame, ...]
     deals_account_event_context: _DealsAccountEventContext | None = None
+
+
+def _rate_dedup_scope(symbol: str, timeframe: int, start_date: datetime) -> DedupScope:
+    """Build the symbol/timeframe/time dedup scope of one incremental rate window.
+
+    Returns:
+        A scope covering rows for the series at or after ``start_date``.
+    """
+    time_expr = _sqlite_normalized_time_expression("time")
+    return DedupScope(
+        f"symbol = ? AND timeframe = ? AND {time_expr} >= ?",
+        (symbol, timeframe, _require_serialized_sqlite_timestamp(start_date)),
+        frozenset({"symbol", "timeframe", "time"}),
+    )
 
 
 def _symbol_time_dedup_scope(symbol: str, start_date: datetime) -> DedupScope:
@@ -1878,18 +1814,18 @@ def _capture_incremental_rates(
         timeframes=resolved_timeframes,
         fallback_start=fallback_start,
     )
-    time_expr = _sqlite_normalized_time_expression("time")
     frames: list[_CapturedFrame] = []
     for symbol in symbols:
         for timeframe in resolved_timeframes:
             start_date = start_by_key[symbol, timeframe]
-            frame = _fetch_rates_frame(client, symbol, timeframe, start_date, end_date)
-            scope = DedupScope(
-                f"symbol = ? AND timeframe = ? AND {time_expr} >= ?",
-                (symbol, timeframe, _require_serialized_sqlite_timestamp(start_date)),
-                frozenset({"symbol", "timeframe", "time"}),
+            frames.append(
+                _CapturedFrame(
+                    frame=_fetch_rates_frame(
+                        client, symbol, timeframe, start_date, end_date
+                    ),
+                    dedup_scope=_rate_dedup_scope(symbol, timeframe, start_date),
+                ),
             )
-            frames.append(_CapturedFrame(frame=frame, dedup_scope=scope))
     return _CapturedDatasetGroup(dataset=Dataset.rates, frames=tuple(frames))
 
 
@@ -2225,7 +2161,6 @@ def _write_incremental_rates(
         timeframes=resolved_timeframes,
         fallback_start=fallback_start,
     )
-    time_expr = _sqlite_normalized_time_expression("time")
     for symbol in symbols:
         for timeframe in resolved_timeframes:
             start_date = start_by_key[symbol, timeframe]
@@ -2243,15 +2178,7 @@ def _write_incremental_rates(
                 _record_dedup_scope(
                     dedup_scopes,
                     Dataset.rates,
-                    DedupScope(
-                        f"symbol = ? AND timeframe = ? AND {time_expr} >= ?",
-                        (
-                            symbol,
-                            timeframe,
-                            _require_serialized_sqlite_timestamp(start_date),
-                        ),
-                        frozenset({"symbol", "timeframe", "time"}),
-                    ),
+                    _rate_dedup_scope(symbol, timeframe, start_date),
                 )
 
 
@@ -2332,7 +2259,6 @@ def _write_incremental_history_orders(
             end_date,
             IfExists.APPEND,
             written_columns,
-            include_account_events=False,
         ),
         written_tables,
         dedup_scopes,
@@ -2358,32 +2284,15 @@ def _write_incremental_history_deals(
     frame directly instead of streaming per symbol.
     """
     if include_account_events:
-        start_by_key = load_incremental_start_datetimes(
+        _persist_captured_group(
             conn,
-            Dataset.history_deals,
-            symbols=symbols,
-            fallback_start=fallback_start,
-        )
-        start_by_symbol = {symbol: start_by_key[symbol, None] for symbol in symbols}
-        account_event_start = get_history_deals_account_event_start_datetime(
-            conn,
-            fallback_start=fallback_start,
-        )
-        frame = filter_incremental_history_deals_frame(
-            client.history_deals(
-                date_from=min([*start_by_key.values(), account_event_start]),
-                date_to=end_date,
-            ),
-            symbols,
-            start_by_symbol,
-            account_event_start,
-        )
-        _persist_history_deals_account_events(
-            conn,
-            frame,
-            _DealsAccountEventContext(
-                start_by_symbol=start_by_symbol,
-                account_event_start=account_event_start,
+            _capture_incremental_history_deals(
+                conn,
+                client,
+                symbols,
+                fallback_start,
+                end_date,
+                include_account_events=True,
             ),
             written_columns,
             written_tables,
@@ -2404,7 +2313,6 @@ def _write_incremental_history_deals(
             end_date,
             IfExists.APPEND,
             written_columns,
-            include_account_events=False,
         ),
         written_tables,
         dedup_scopes,
@@ -2587,7 +2495,6 @@ def write_collected_datasets(
         date_to,
         if_exists,
         written_columns,
-        include_account_events=False,
     ):
         written_tables.add(Dataset.history_orders)
     if Dataset.history_deals in datasets and write_history_dataset(
@@ -2599,7 +2506,6 @@ def write_collected_datasets(
         date_to,
         if_exists,
         written_columns,
-        include_account_events=False,
     ):
         written_tables.add(Dataset.history_deals)
     if Dataset.symbols in datasets and write_symbols_dataset(
@@ -2613,10 +2519,6 @@ def write_collected_datasets(
         written_tables.add(Dataset.symbols)
     return written_tables, written_columns
 
-
-# ---------------------------------------------------------------------------
-# Incremental history update and one-shot collection orchestration
-# ---------------------------------------------------------------------------
 
 _RECOVERABLE_HISTORY_UPDATE_ERRORS: tuple[type[BaseException], ...] = (
     Mt5RuntimeError,
@@ -2639,24 +2541,15 @@ def _resolve_incremental_settings(
 
     Returns:
         Tuple of resolved rate timeframes and tick copy flags.
-
-    Raises:
-        ValueError: If timeframe or tick flag values are invalid.
     """
-    resolved_timeframes: list[int] = []
-    if Dataset.rates in selected_datasets:
-        try:
-            resolved_timeframes = resolve_history_timeframes(timeframes)
-        except ValueError as exc:
-            msg = str(exc)
-            raise ValueError(msg) from exc
-    resolved_tick_flags = 0
-    if Dataset.ticks in selected_datasets:
-        try:
-            resolved_tick_flags = resolve_history_tick_flags(flags)
-        except ValueError as exc:
-            msg = str(exc)
-            raise ValueError(msg) from exc
+    resolved_timeframes = (
+        resolve_history_timeframes(timeframes)
+        if Dataset.rates in selected_datasets
+        else []
+    )
+    resolved_tick_flags = (
+        parse_tick_flags(flags) if Dataset.ticks in selected_datasets else 0
+    )
     return resolved_timeframes, resolved_tick_flags
 
 

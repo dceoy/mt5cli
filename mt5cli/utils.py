@@ -24,10 +24,6 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
 TIMEFRAME_NAMES: tuple[str, ...] = tuple(
     name for name in _TIMEFRAME_MAP if not name.startswith("TIMEFRAME_")
 )
@@ -44,10 +40,6 @@ _FORMAT_EXTENSIONS: dict[str, str] = {
     ".sqlite": "sqlite3",
     ".sqlite3": "sqlite3",
 }
-
-# ---------------------------------------------------------------------------
-# Enums
-# ---------------------------------------------------------------------------
 
 
 class OutputFormat(StrEnum):
@@ -89,11 +81,6 @@ class IfExists(StrEnum):
     APPEND = "append"
     REPLACE = "replace"
     FAIL = "fail"
-
-
-# ---------------------------------------------------------------------------
-# Public utility functions
-# ---------------------------------------------------------------------------
 
 
 def detect_format(

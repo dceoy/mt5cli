@@ -16,7 +16,6 @@ import mt5cli.client
 from mt5cli.client import (
     MT5Client,
     _connected_client,  # pyright: ignore[reportPrivateUsage]
-    _run_with_client,  # pyright: ignore[reportPrivateUsage]
     build_config,
     mt5_session,
     substitute_env_placeholders,
@@ -419,19 +418,16 @@ class TestConnectionLifecycle:
             pass
         mock_client.shutdown.assert_called_once()
 
-    def test_run_with_client_shutdown_on_error(
+    def test_one_shot_call_shuts_down_on_error(
         self,
         mocker: MockerFixture,
     ) -> None:
-        """Test that shutdown is called even when fetch raises."""
+        """Test that a one-shot call shuts down even when the fetch raises."""
         mock_client = MagicMock()
         mock_client.account_info_as_df.side_effect = RuntimeError("boom")
         mocker.patch("mt5cli.client.Mt5DataClient", return_value=mock_client)
         with pytest.raises(RuntimeError, match="boom"):
-            _run_with_client(
-                MagicMock(),
-                lambda c: c.account_info_as_df(),
-            )
+            MT5Client().account_info()
         mock_client.shutdown.assert_called_once()
 
     def test_connected_client_omits_retry_count_by_default(
@@ -916,12 +912,12 @@ class TestMT5ClientMethods:
             (
                 _MissingSummaryMethodClient,
                 AttributeError,
-                "MT5 client is missing required method: account_info",
+                "account_info",
             ),
             (
                 _NonCallableSummaryMethodClient,
                 TypeError,
-                "MT5 client attribute is not callable: version",
+                "not callable",
             ),
         ],
         ids=["missing-method", "non-callable-method"],

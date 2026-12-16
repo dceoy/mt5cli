@@ -20,8 +20,6 @@ __all__ = [
     "normalize_mt5_exception",
 ]
 
-_NORMALIZABLE_MT5_ERRORS: tuple[type[BaseException], ...] = (Mt5RuntimeError,)
-
 
 class Mt5CliError(Exception):
     """Base exception for mt5cli public API errors."""
@@ -51,8 +49,6 @@ def normalize_mt5_exception(exc: BaseException) -> BaseException:
     """
     if isinstance(exc, Mt5RuntimeError):
         return Mt5ConnectionError(str(exc))
-    if isinstance(exc, Mt5CliError):
-        return exc
     return exc
 
 
@@ -67,6 +63,6 @@ def call_with_normalized_errors(fn: Callable[[], T]) -> T:
     """
     try:
         return fn()
-    except _NORMALIZABLE_MT5_ERRORS as exc:
+    except Mt5RuntimeError as exc:
         normalized = normalize_mt5_exception(exc)
         raise normalized from exc
