@@ -353,7 +353,7 @@ def report_rate_gaps(  # ruff: ignore[complex-structure, too-many-locals]
     frame = cast(
         "pd.DataFrame",
         pd.read_sql_query(  # type: ignore[reportUnknownMemberType]
-            f"SELECT * FROM {quoted_table} ORDER BY time ASC",  # ruff: ignore[hardcoded-sql-expression]
+            f"SELECT * FROM {quoted_table} ORDER BY time ASC",  # ruff: ignore[suspicious-sql-string-construction]
             conn,
         ),
     )
@@ -479,7 +479,7 @@ def load_rate_data_from_connection(
         frame = cast(
             "pd.DataFrame",
             pd.read_sql_query(  # type: ignore[reportUnknownMemberType]
-                f"SELECT * FROM {quoted_table} ORDER BY time ASC",  # ruff: ignore[hardcoded-sql-expression]
+                f"SELECT * FROM {quoted_table} ORDER BY time ASC",  # ruff: ignore[suspicious-sql-string-construction]
                 connection,
             ),
         )
@@ -487,7 +487,7 @@ def load_rate_data_from_connection(
         frame = cast(
             "pd.DataFrame",
             pd.read_sql_query(  # type: ignore[reportUnknownMemberType]
-                f"SELECT * FROM {quoted_table} ORDER BY time DESC LIMIT ?",  # ruff: ignore[hardcoded-sql-expression]
+                f"SELECT * FROM {quoted_table} ORDER BY time DESC LIMIT ?",  # ruff: ignore[suspicious-sql-string-construction]
                 connection,
                 params=(count,),
             ),
@@ -706,7 +706,7 @@ def _load_latest_parseable_time(
     quoted_table = quote_sqlite_identifier(table)
     quoted_time = quote_sqlite_identifier(time_column)
     time_expr = _sqlite_normalized_time_expression(time_column)
-    query = f"SELECT {quoted_time} FROM {quoted_table} WHERE {time_expr} IS NOT NULL"  # ruff: ignore[hardcoded-sql-expression]
+    query = f"SELECT {quoted_time} FROM {quoted_table} WHERE {time_expr} IS NOT NULL"  # ruff: ignore[suspicious-sql-string-construction]
     if where_clause:
         query += f" AND {where_clause}"
     query += f" ORDER BY {time_expr} DESC, ROWID DESC LIMIT 1"
@@ -1039,14 +1039,14 @@ def drop_duplicates_in_table(
     )
     if scope_where:
         delete_sql = (
-            f"DELETE FROM {table} WHERE {scope_where} AND ROWID NOT IN"  # ruff: ignore[hardcoded-sql-expression]
+            f"DELETE FROM {table} WHERE {scope_where} AND ROWID NOT IN"  # ruff: ignore[suspicious-sql-string-construction]
             f" (SELECT {rowid_selector}(ROWID) FROM {table} WHERE {scope_where}"
             f" GROUP BY {ids_csv})"
         )
         cursor.execute(delete_sql, prepared_scope_params + prepared_scope_params)
         return
     cursor.execute(
-        f"DELETE FROM {table} WHERE ROWID NOT IN"  # ruff: ignore[hardcoded-sql-expression]
+        f"DELETE FROM {table} WHERE ROWID NOT IN"  # ruff: ignore[suspicious-sql-string-construction]
         f" (SELECT {rowid_selector}(ROWID) FROM {table} GROUP BY {ids_csv})",
     )
 
@@ -1255,7 +1255,7 @@ def create_cash_events_view(
         return False
     conn.execute("DROP VIEW IF EXISTS cash_events")
     conn.execute(
-        "CREATE VIEW cash_events AS"  # ruff: ignore[hardcoded-sql-expression]
+        "CREATE VIEW cash_events AS"  # ruff: ignore[suspicious-sql-string-construction]
         f" SELECT * FROM history_deals WHERE type NOT IN {_TRADE_DEAL_TYPES_SQL}",
     )
     return True
@@ -1303,7 +1303,7 @@ def _deal_portions_select_sql(deal_columns: set[str]) -> str:
     )
     keys = "ticket, position_id, symbol, time, type, price, magic, position_start_known"
     return (
-        "WITH d AS (SELECT"  # ruff: ignore[hardcoded-sql-expression]
+        "WITH d AS (SELECT"  # ruff: ignore[suspicious-sql-string-construction]
         f" {ticket} AS ticket, position_id, symbol, time, type, entry, volume,"
         f" price, {magic} AS magic, COALESCE(profit, 0) AS profit, {costs},"
         " CASE type WHEN 0 THEN volume ELSE -volume END AS delta"
@@ -2352,7 +2352,7 @@ def _finalize_incremental_writes(
             )
 
 
-def write_incremental_datasets(  # ruff: ignore[too-many-arguments]
+def write_incremental_datasets(  # ruff: ignore[too-many-parameters]
     conn: sqlite3.Connection,
     client: HistoryClient,
     symbols: Sequence[str],
@@ -2616,7 +2616,7 @@ def _resolve_update_history_request(
     )
 
 
-def update_history(  # ruff: ignore[too-many-arguments]
+def update_history(  # ruff: ignore[too-many-parameters]
     *,
     client: HistoryClient,
     output: Path | str,
@@ -2694,7 +2694,7 @@ def update_history(  # ruff: ignore[too-many-arguments]
         )
 
 
-def update_history_with_config(  # ruff: ignore[too-many-arguments]
+def update_history_with_config(  # ruff: ignore[too-many-parameters]
     *,
     output: Path | str,
     symbols: Sequence[str],
@@ -2768,7 +2768,7 @@ def _open_history_cursor_reference(output_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(":memory:")
 
 
-def capture_history_datasets(  # ruff: ignore[too-many-arguments]
+def capture_history_datasets(  # ruff: ignore[too-many-parameters]
     *,
     client: HistoryClient,
     output: Path | str,
