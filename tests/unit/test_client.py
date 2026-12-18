@@ -1258,7 +1258,7 @@ class TestBuildConfigWholeDollarEnv:
 
     def test_build_config_none_params_not_substituted(
         self,
-        monkeypatch: pytest.MonkeyPatch,  # ruff: ignore[unused-method-argument]
+        monkeypatch: pytest.MonkeyPatch,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test build_config with None params does not raise even with opt-in."""
         config = build_config(allow_whole_dollar_env=True)

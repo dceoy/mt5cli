@@ -549,7 +549,7 @@ class TestCommands:
     def test_order_invalid_request(
         self,
         tmp_path: Path,
-        mock_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        mock_client: MagicMock,  # ruff: ignore[unused-method-parameter]
         command: str,
         raw_request: str,
         match: str,
@@ -566,7 +566,7 @@ class TestCommands:
     def test_order_check_missing_request_file(
         self,
         tmp_path: Path,
-        mock_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        mock_client: MagicMock,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test order-check rejects a missing request file."""
         output = tmp_path / "out.csv"
@@ -770,7 +770,7 @@ class TestClosePositions:
     def test_close_positions_filter(
         self,
         tmp_path: Path,
-        trading_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        trading_client: MagicMock,  # ruff: ignore[unused-method-parameter]
         extra_args: list[str],
         expected_symbols: set[str],
     ) -> None:
@@ -802,7 +802,7 @@ class TestClosePositions:
     def test_output_export_dry_run(
         self,
         tmp_path: Path,
-        trading_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        trading_client: MagicMock,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test dry-run results export with status=dry_run."""
         output = tmp_path / "close.json"
@@ -1162,7 +1162,7 @@ class TestCallback:
     def test_explicit_format(
         self,
         tmp_path: Path,
-        mock_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        mock_client: MagicMock,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test explicit --format flag."""
         output = tmp_path / "out.txt"
@@ -1509,7 +1509,7 @@ class TestCollectHistory:
     def test_collect_history_symbols_dataset_writes_snapshot_metadata(
         self,
         tmp_path: Path,
-        history_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        history_client: MagicMock,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test --dataset symbols writes the mocked per-symbol metadata."""
         output = tmp_path / "history.db"
@@ -1553,7 +1553,7 @@ class TestCollectHistory:
     def test_collect_history_rates_table_has_timeframe(
         self,
         tmp_path: Path,
-        history_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        history_client: MagicMock,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test that the rates table carries the requested timeframe value."""
         output = tmp_path / "history.db"
@@ -1592,7 +1592,7 @@ class TestCollectHistory:
     def test_collect_history_if_exists(
         self,
         tmp_path: Path,
-        history_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        history_client: MagicMock,  # ruff: ignore[unused-method-parameter]
         if_exists: str,
         second_exit_code: int,
         expected_count: int,
@@ -1623,7 +1623,7 @@ class TestCollectHistory:
     def test_collect_history_with_views(
         self,
         tmp_path: Path,
-        history_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        history_client: MagicMock,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         """Test that --with-views creates cash_events and positions views."""
         output = tmp_path / "history.db"
@@ -1749,7 +1749,7 @@ class TestCollectHistory:
     def test_collect_history_validation_failures(
         self,
         tmp_path: Path,
-        history_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        history_client: MagicMock,  # ruff: ignore[unused-method-parameter]
         output_name: str,
         extra_args: list[str],
         expected_fragment: str | None,
@@ -1857,7 +1857,7 @@ class TestCollectHistory:
     def test_collect_history_warns_when_views_requested_without_deals(
         self,
         tmp_path: Path,
-        history_client: MagicMock,  # ruff: ignore[unused-method-argument]
+        history_client: MagicMock,  # ruff: ignore[unused-method-parameter]
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Test that --with-views warns when history_deals is not written."""

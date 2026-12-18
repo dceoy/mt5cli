@@ -1,5 +1,5 @@
 """Canonical normalized-rate persistence and loading APIs."""
-# ruff: file-ignore[too-many-arguments]
+# ruff: file-ignore[too-many-parameters]
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ def _table_contains_aware_timestamp_text(
                 OR instr(substr(trim({quoted_column}), 20), '-') > 0
               )
             LIMIT 1
-            """  # ruff: ignore[hardcoded-sql-expression]
+            """  # ruff: ignore[suspicious-sql-string-construction]
         ).fetchone()
         if row is not None:
             return True

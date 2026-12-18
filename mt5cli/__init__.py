@@ -6,7 +6,7 @@ the stable SDK contract, CLI surface, internal modules, and out-of-scope
 strategy responsibilities.
 """
 # pyright: reportUnusedImport=false, reportUnsupportedDunderAll=false
-# ruff: file-ignore[undefined-local-with-import-star]
+# ruff: file-ignore[star-import]
 
 from importlib.metadata import version as _package_version
 

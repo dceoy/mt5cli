@@ -2684,7 +2684,7 @@ def _send_market_order_request(
     return client.order_send(request)
 
 
-def place_market_order(  # ruff: ignore[complex-structure, too-many-arguments]
+def place_market_order(  # ruff: ignore[complex-structure, too-many-parameters]
     client: _Mt5ClientProtocol,
     *,
     symbol: str,
@@ -2759,7 +2759,7 @@ def place_market_order(  # ruff: ignore[complex-structure, too-many-arguments]
                 dry_run=True,
             )
         response = _send_market_order_request(client, request, symbol, side)
-    except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - receipt is the execution contract
         return _execution_receipt(
             mt5=mt5,
             symbol=symbol,
@@ -2855,7 +2855,7 @@ def close_open_positions(
                 order_filling_mode,
                 resolved_filling_modes,
             )
-        except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - receipt is the execution contract
             results.append(
                 _execution_receipt(
                     mt5=mt5,
@@ -3119,7 +3119,7 @@ def _send_sltp_update(
             stop_loss=stop_loss,
             take_profit=take_profit,
         )
-    except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - receipt is the execution contract
         return _execution_receipt(
             mt5=mt5,
             symbol=symbol,
@@ -3139,7 +3139,7 @@ def _send_sltp_update(
     try:
         ensure_symbol_selected(client, symbol)
         response = client.order_send(request)
-    except Exception as exc:  # ruff: ignore[blind-except] - receipt is the execution contract
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - receipt is the execution contract
         return _execution_receipt(
             mt5=mt5,
             symbol=symbol,
