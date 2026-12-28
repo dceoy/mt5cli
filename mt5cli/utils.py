@@ -310,6 +310,8 @@ def parse_request(value: str) -> dict[str, Any]:
     if value.startswith("@"):
         path = Path(value[1:])
         try:
+            # The user names their own request file with "@path" on the command line.
+            # bearer:disable python_lang_path_traversal
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             msg = f"Failed to read JSON request file '{path}': {exc}"

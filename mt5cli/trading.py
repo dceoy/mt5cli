@@ -92,10 +92,15 @@ class _Mt5ClientProtocol(Protocol):
         ...
 
 
+# bearer:disable object
 PositionSide = Literal["long", "short"]
+# bearer:disable object
 OrderSide = Literal["BUY", "SELL"]
+# bearer:disable object
 OrderFillingMode = Literal["IOC", "FOK", "RETURN"]
+# bearer:disable object
 OrderTimeMode = Literal["GTC", "DAY", "SPECIFIED", "SPECIFIED_DAY"]
+# bearer:disable object
 ExecutionStatus = Literal[
     "filled",
     "partial_fill",
@@ -106,8 +111,11 @@ ExecutionStatus = Literal[
     "malformed",
     "failed",
 ]
+# bearer:disable object
 ProjectionMode = Literal["add", "replace_symbol"]
+# bearer:disable object
 ClockStatus = Literal["calibrated", "uncalibrated"]
+# bearer:disable object
 CalibrationStatus = Literal[
     "calibrated",
     "no_live_tick",

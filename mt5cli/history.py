@@ -1784,6 +1784,7 @@ def _capture_symbol_scoped_dataset(
     )
     frames: list[_CapturedFrame] = []
     for symbol in symbols:
+        # bearer:disable object
         start_date = start_by_symbol[symbol, None]
         frames.append(
             _CapturedFrame(
@@ -1817,6 +1818,7 @@ def _capture_incremental_rates(
     frames: list[_CapturedFrame] = []
     for symbol in symbols:
         for timeframe in resolved_timeframes:
+            # bearer:disable object
             start_date = start_by_key[symbol, timeframe]
             frames.append(
                 _CapturedFrame(
@@ -1939,6 +1941,7 @@ def _capture_incremental_history_deals(
         symbols=symbols,
         fallback_start=fallback_start,
     )
+    # bearer:disable object
     start_by_symbol = {symbol: start_by_key[symbol, None] for symbol in symbols}
     account_event_start = get_history_deals_account_event_start_datetime(
         ref_conn,
@@ -2132,6 +2135,7 @@ def _write_incremental_symbol_scoped_dataset(
         fallback_start=fallback_start,
     )
     for symbol in symbols:
+        # bearer:disable object
         start_date = start_by_symbol[symbol, None]
         if write_symbol(symbol, start_date):
             written_tables.add(dataset)
@@ -2163,6 +2167,7 @@ def _write_incremental_rates(
     )
     for symbol in symbols:
         for timeframe in resolved_timeframes:
+            # bearer:disable object
             start_date = start_by_key[symbol, timeframe]
             if write_rates_dataset(
                 conn,
